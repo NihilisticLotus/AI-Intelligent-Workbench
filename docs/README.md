@@ -24,13 +24,14 @@
 | [research/independent-agent-engines.md](research/independent-agent-engines.md) | 2026-11-08 | Pi、Cline、OpenCode、Goose 的能力矩阵、认证风险与离线选型门槛 |
 | [research/deepseek-harness.md](research/deepseek-harness.md) | 2026-11-08 | DeepSeek Harness 固定源码：服务与循环、工具 schema、失败尝试、上下文与能力声明；对照现有宿主及后续采用门槛 |
 | [research/openmausbot-openmanus.md](research/openmausbot-openmanus.md) | 2026-11-26 | OpenMausBot 与 OpenManus 固定版本只读调研：9 维能力与安全核查、对照矩阵、取舍、Apache-2.0 借用边界及网络安全前置条件 |
+| [research/hermes-agent.md](research/hermes-agent.md) | 2026-11-29 | NousResearch/hermes-agent 只读调研与双轨集成规划：有界双层记忆与冻结快照、跨会话 SQLite FTS5 回查、双触发受控技能自进化闭环及可选 `hermes acp` 适配器边界 |
 
 ## 计划
 
 | 文档 | 说明 |
 |---|---|
 | [plans/phase-1.md](plans/phase-1.md) | 第一阶段：本机浏览器版，8 步（1.8 已完成 Antigravity 及 ZCode、Codex 更新支持与测试，见第 14.5 节；仅剩 1.7 手机真机待现场补验）；第 2 节是接口规则 |
-| [plans/phase-2.md](plans/phase-2.md) | 第二阶段：安全加固基线（含第 7 节 2.1 实现规格与任务拆解）、监控与花费上限、能力中心、常驻岗位与长期记忆、多岗位协作与侧聊、日常自动化及受控浏览朗读（9 步） |
+| [plans/phase-2.md](plans/phase-2.md) | 第二阶段：2.1～2.4 已完成；2026-11-29 融合 Hermes Agent 调研修订 2.5（常驻岗位、有界双层记忆与冻结快照、跨会话 FTS5、受控技能自进化与团队模板，含第 8 节蓝图）、2.6～2.9 |
 
 ## 过程记录
 

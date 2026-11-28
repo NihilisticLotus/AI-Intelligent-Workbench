@@ -95,8 +95,12 @@ export class AccessConfirmation {
   }
 
   private rejected(result: Exclude<AccessConfirmOutcome, 'allowed'>) {
-    const hint = { denied: '电脑上已拒绝这项操作', expired: '两分钟内没有收到电脑确认', unavailable: '请在电脑上打开已连接的工作台后再试' }[result];
-    return new AppError(409, { code: ErrorCode.AccessConfirmationRequired, message: '请在电脑上确认', hint, actions: [] });
+    const copy = {
+      denied: { message: '电脑上已拒绝这项操作', hint: '原配置和文件未改动；如需继续，请重新发起并在电脑上点允许。' },
+      expired: { message: '两分钟内没有收到电脑确认', hint: '本次操作未执行，请在电脑旁重新发起并确认。' },
+      unavailable: { message: '请在电脑上打开已连接的工作台后再试', hint: '需要电脑端网页处于在线状态才能弹出确认窗。' },
+    }[result];
+    return new AppError(409, { code: ErrorCode.AccessConfirmationRequired, message: copy.message, hint: copy.hint, actions: [] });
   }
 
   private objectName(operation: AccessOperation, id: string | null): string | null {

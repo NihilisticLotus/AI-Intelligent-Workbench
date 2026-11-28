@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import type { Task, WorkspaceChanges, WorkspaceOperationResult } from '@aic/protocol';
 import { api, putTask, sendPrompt, useApp, useRemoteAccess } from '../state/app';
-import { toast } from '../state/ui';
-import { Dialog, asApiError, confirmDialog } from './ui';
+import { toast, toastError } from '../state/ui';
+import { Dialog, asApiError, confirmDialog, formatApiError } from './ui';
 import { platform } from '../platform';
 
 export function WorkspaceActions({task,changes,refresh}:{task:Task;changes:WorkspaceChanges|null;refresh:()=>void}) {
@@ -23,7 +23,7 @@ export function WorkspaceActions({task,changes,refresh}:{task:Task;changes:Works
       const value=await action();
       if('status' in value){setResult(value);if(['merged','applied','discarded','rolled_back'].includes(value.status)){setDialog(null);toast(value.status==='merged'?'已合并到项目':value.status==='applied'?'已应用到项目':value.status==='discarded'?'已丢弃任务':'已完成撤销或回滚');}}
       putTask(await api.task(task.id));refresh();
-    }catch(e){setError(asApiError(e).message);}finally{setBusy(false);}
+    }catch(e){const err=asApiError(e);setError(formatApiError(err));toastError(err);}finally{setBusy(false);}
   }
   const notice=result?.status==='dirty'?'项目有未提交或会被覆盖的文件，请先自行处理，再重试。'
     :result?.status==='source_changed'?'项目目录已发生变化，已停止整批操作。请先核对以下文件。'

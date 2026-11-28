@@ -154,7 +154,7 @@
 | [ISSUE-0146](ISSUE-0146-handoff-edit-tool-hint.md) | 交接说明硬编码 Codex 的 apply_patch 工具名 | fixed | bug | 2026-11-19 | 2026-11-19 |
 | [ISSUE-0147](ISSUE-0147-lan-pairing-qr.md) | 局域网地址与配对码二维码暂缓 | deferred | 待办 | 2026-11-19 | |
 | [ISSUE-0148](ISSUE-0148-lan-port-test-exclusion.md) | Windows 相邻端口不可用导致顺延用例偶发失败 | fixed | bug | 2026-11-19 | 2026-11-19 |
-| [ISSUE-0149](ISSUE-0149-lan-phone-acceptance.md) | 局域网手机真机与 Windows 防火墙待验收 | open | 验收未通过（未验证） | 2026-11-19 | |
+| [ISSUE-0149](ISSUE-0149-lan-phone-acceptance.md) | 局域网手机真机与 Windows 防火墙待验收 | fixed | 验收未通过（未验证） | 2026-11-19 | 2026-11-29 |
 | [ISSUE-0150](ISSUE-0150-lan-requested-shown-off.md) | 启动时未能恢复的局域网被显示为“已关闭”，开关无法真正关闭 | fixed | bug | 2026-11-19 | 2026-11-19 |
 | [ISSUE-0151](ISSUE-0151-lan-pairing-client-clock.md) | 手机按本地时钟提前判定配对超时 | fixed | bug | 2026-11-19 | 2026-11-19 |
 | [ISSUE-0152](ISSUE-0152-desktop-keyboard-mode.md) | 桌面小窗口调整高度被当成软键盘 | fixed | bug | 2026-11-19 | 2026-11-19 |
@@ -194,3 +194,5 @@
 | [ISSUE-0186](ISSUE-0186-workspace-recovery-semaphore-and-files.md) | 工作区恢复漏算携带文件、附件信号量断链、进程清理与文件归并缺陷 | fixed | bug | 2026-11-26 | 2026-11-26 |
 | [ISSUE-0187](ISSUE-0187-env-redaction-and-launcher-sync.md) | 子进程环境剥离不全、脱敏规则漏网与启动器锁文件检查缺口 | fixed | bug | 2026-11-26 | 2026-11-26 |
 | [ISSUE-0188](ISSUE-0188-web-markdown-handoff-and-draft-fixes.md) | 网页 Markdown 远程图片外联、待交接丢失思考强度与多处状态同步隐患 | fixed | bug | 2026-11-26 | 2026-11-26 |
+| [ISSUE-0189](ISSUE-0189-lan-rejection-mobile-notice.md) | 远程敏感操作被电脑拒绝或超时后手机端主文案误导且缺少当前视口提示 | fixed | bug | 2026-11-29 | 2026-11-29 |
+| [ISSUE-0190](ISSUE-0190-workspace-prep-error-classification.md) | 非 Git 项目准备工作副本遇文件系统错误时报错过于笼统且无诊断日志 | fixed | bug | 2026-11-29 | 2026-11-29 |

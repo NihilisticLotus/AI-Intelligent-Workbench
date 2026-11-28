@@ -3,7 +3,8 @@ import type { Task, WorkspaceChanges, WorkspaceFileDiff } from '@aic/protocol';
 import { api } from '../state/app';
 import { useStore } from '../state/store';
 import { changeFocus } from '../state/details';
-import { asApiError, confirmDialog } from './ui';
+import { asApiError, confirmDialog, formatApiError } from './ui';
+import { toastError } from '../state/ui';
 import { changeLabels, parseWorkspaceDiff, resolveChangeTarget } from '../lib/workspace-diff';
 import { WorkspaceActions } from './workspace-actions';
 
@@ -36,7 +37,7 @@ export function ChangesPanel({ task, changes, error, refresh }: { task: Task; ch
     if (!selected || !await confirmDialog({ title: '还原文件', ok: '还原文件', danger: true, body: <><p>将 {selected} 还原到任务开始时的内容；新增文件会从副本中删除。</p><p>该文件在副本中的改动将丢失。原项目文件不受影响。</p></> })) return;
     setRestoring(true);
     try { await api.restoreWorkspaceFile(task.id, selected); setDiffError(null); refresh(); }
-    catch (e) { setDiffError(asApiError(e).message); }
+    catch (e) { const err = asApiError(e); setDiffError(formatApiError(err)); toastError(err); }
     finally { setRestoring(false); }
   }
   const current = changes?.files.find(f => f.path === selected);

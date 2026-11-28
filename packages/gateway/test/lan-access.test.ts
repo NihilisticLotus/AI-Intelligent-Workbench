@@ -69,7 +69,7 @@ describe('局域网操作保护与审计', () => {
         expect(event.deviceName).toBe('离线手机');
         expect((await request('POST', `/access/confirmations/${event.id}/decision`, { allow: true })).status).toBe(403);
         expect((await decide(event.id, false)).status).toBe(200);
-        expect((await running).json).toMatchObject({ code: ErrorCode.AccessConfirmationRequired, message: '请在电脑上确认' });
+        expect((await running).json).toMatchObject({ code: ErrorCode.AccessConfirmationRequired, message: '电脑上已拒绝这项操作' });
       }
       for (const fn of [createTask, updateTask, putRules, removeProject, revoke, finish, restoreFile, restoreHandoff, deleteTask]) {
         expect(fn).not.toHaveBeenCalled();
@@ -130,14 +130,14 @@ describe('局域网操作保护与审计', () => {
     try {
       const timed = request('DELETE', `/projects/${project.id}`);
       const first = await findConfirm(local);
-      expect((await timed).json.hint).toContain('没有收到电脑确认');
+      expect((await timed).json.message).toContain('没有收到电脑确认');
       expect((await decide(first.id, true)).status).toBe(409);
       const lastSeq = gw.gw.services.events.lastSeq();
       const dropped = request('DELETE', `/projects/${project.id}`);
       await findConfirm(local, lastSeq);
       await local.close();
-      expect((await dropped).json.hint).toContain('打开已连接的工作台');
-      expect((await request('DELETE', `/projects/${project.id}`)).json.hint).toContain('打开已连接的工作台');
+      expect((await dropped).json.message).toContain('打开已连接的工作台');
+      expect((await request('DELETE', `/projects/${project.id}`)).json.message).toContain('打开已连接的工作台');
       expect(remove).not.toHaveBeenCalled();
     } finally { await local.close(); }
   });

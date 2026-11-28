@@ -199,6 +199,12 @@ export function asApiError(e: unknown): ApiError {
   return { code: 'client.unknown', message: '出了点问题', hint: e instanceof Error ? e.message : String(e), actions: [] };
 }
 
+/** 将 ApiError 的主文案与补充提示拼成单段可读文本，避免丢掉拒绝/超时原因。 */
+export function formatApiError(e: unknown): string {
+  const err = asApiError(e);
+  return err.hint && !err.message.includes(err.hint) ? `${err.message}。${err.hint}` : err.message;
+}
+
 /** 错误按钮执行时的上下文：在哪个任务里、哪个 Agent、任务是否正忙（忙时不能再发消息） */
 export interface ErrorActionContext {
   taskId?: string | null;

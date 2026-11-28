@@ -6,8 +6,8 @@
 
 | 文档 | 说明 |
 |---|---|
-| [design/design.md](design/design.md) | 架构设计 v0.4.72：第二阶段 2.4 能力中心（下）技能库（迁移 v30、全包静态安全扫描、凭据路径防火墙本机只读导入、三层渐进式披露）；2.3 / 2.3-R MCP 工具管家（常驻进程池、全局渐进式搜索、头尾截断与溢出分页回查）；2.2 监控告警与花费上限阀门；2.1 网络安全基线与防注入围栏 |
-| [design/ui-design.md](design/ui-design.md) | 界面设计 v0.3.53：能力中心完整落地 MCP 与技能包（Skills）双标签（安全预检、待风险确认拦截、本机只读导入向导、局域网只读锁）及任务右侧「详细 → 连接」MCP 与技能包开关；2.2 监控页；2.1 安全防护状态卡片 |
+| [design/design.md](design/design.md) | 架构设计 v0.4.73：1.7 手机真机闭环及远程拒绝文案/副本报错分类修复；第二阶段 2.4 能力中心（下）技能库；2.3 / 2.3-R MCP 工具管家；2.2 监控告警与花费上限阀门；2.1 网络安全基线与防注入围栏 |
+| [design/ui-design.md](design/ui-design.md) | 界面设计 v0.3.54：项目设置与工作区远程拒绝就近红框与浮窗提示；能力中心 MCP 与技能包双标签及任务右侧连接开关；2.2 监控页；2.1 安全防护状态卡片 |
 | [prototype/index.html](prototype/index.html) | 可点击原型（双击打开）：工作台、看板、Agent、资产、生成、自动化、监控、能力 |
 
 ## 调研
@@ -30,7 +30,7 @@
 
 | 文档 | 说明 |
 |---|---|
-| [plans/phase-1.md](plans/phase-1.md) | 第一阶段：本机浏览器版，8 步（1.8 已完成 Antigravity 及 ZCode、Codex 更新支持与测试，见第 14.5 节；仅剩 1.7 手机真机待现场补验）；第 2 节是接口规则 |
+| [plans/phase-1.md](plans/phase-1.md) | 第一阶段：本机浏览器版，8 步（1.1～1.8 含 1.7 手机真机验收已全部完成收口）；第 2 节是接口规则 |
 | [plans/phase-2.md](plans/phase-2.md) | 第二阶段：2.1～2.4 已完成；2026-11-29 融合 Hermes Agent 调研修订 2.5（常驻岗位、有界双层记忆与冻结快照、跨会话 FTS5、受控技能自进化与团队模板，含第 8 节蓝图）、2.6～2.9 |
 
 ## 过程记录
@@ -54,7 +54,8 @@
 | [issues/](issues/README.md) | 问题收纳：总表 + 每个问题一个文件 |
 | [ISSUE-0147](issues/ISSUE-0147-lan-pairing-qr.md) | 局域网扫码暂缓，保留地址与配对码流程 |
 | [ISSUE-0148](issues/ISSUE-0148-lan-port-test-exclusion.md) | Windows 回环顺延测试的相邻端口夹具 |
-| [ISSUE-0149](issues/ISSUE-0149-lan-phone-acceptance.md) · [ISSUE-0179](issues/ISSUE-0179-lan-uac-preflight.md) | 手机真机验收与 Windows UAC 现场条件 |
+| [ISSUE-0149](issues/ISSUE-0149-lan-phone-acceptance.md) · [ISSUE-0179](issues/ISSUE-0179-lan-uac-preflight.md) | 手机真机验收（2026-11-29 已通过关闭）与 Windows UAC 现场条件 |
+| [ISSUE-0189](issues/ISSUE-0189-lan-rejection-mobile-notice.md) · [ISSUE-0190](issues/ISSUE-0190-workspace-prep-error-classification.md) | 手机真机验收现场发现的远程拒绝主文案/就近红框提示与工作副本报错分类修复（已关闭） |
 | [ISSUE-0180](issues/ISSUE-0180-hello-worktree-feature-flag.md) | `/api/v1/hello` 的 `Worktrees`/`RealAgents`/`FsBrowse` 功能开关动态对齐（已于 2026-11-26 审查修复关闭） |
 | [ISSUE-0181](issues/ISSUE-0181-phase1-antigravity-zcode-codex-refresh.md) | 第一阶段 1.8：Google Antigravity 接入与新版 ZCode、Codex 适配测试（已完成关闭） |
 | [ISSUE-0182～0188](issues/README.md) | 2026-11-26 全项目代码审查修复项（ACP 权限归一、ZCode 配置隔离、权限规则守卫、局域网接口边界、工作区恢复、环境脱敏与网页安全/交接体验，已全部关闭） |

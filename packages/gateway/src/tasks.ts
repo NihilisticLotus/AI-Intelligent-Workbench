@@ -92,6 +92,28 @@ export interface TaskServiceOptions {
 
 const FINAL: TaskStatus[] = ['merged', 'discarded'];
 
+/** 将工作副本准备期间的底层异常转换为不泄路径的可理解中文提示与错误码分类。 */
+export function describeWorkspacePrepError(error: unknown): { message: string; code: string | null } {
+  if (error instanceof WorkspaceError) return { message: error.message, code: error.code };
+  if (error instanceof GitError) return { message: error.message, code: `git.${error.kind}` };
+  if (error instanceof AppError) return { message: error.body.message, code: error.body.code };
+  const code = error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
+    ? (error as { code: string }).code : null;
+  if (code === 'EBUSY' || code === 'EPERM' || code === 'EACCES') {
+    return { code, message: '工作副本准备失败：项目中有文件正被其他程序占用或没有读取权限，请关闭占用程序后重试。' };
+  }
+  if (code === 'ENAMETOOLONG') {
+    return { code, message: '工作副本准备失败：项目内部分文件路径过长（超过系统限制），请缩短文件名或移到更浅目录后重试。' };
+  }
+  if (code === 'ENOSPC') {
+    return { code, message: '工作副本准备失败：磁盘空间不足，请清理空间后重试。' };
+  }
+  if (code === 'ENOENT') {
+    return { code, message: '工作副本准备失败：项目目录或部分文件在准备期间不可用（可能已移动、删除或属于未下载到本地的网盘占位文件），请检查后重试。' };
+  }
+  return { code, message: '工作副本准备失败，请检查项目文件夹和磁盘空间。' };
+}
+
 /** 不排队的启动（换账号）遇到并发已满 */
 class SlotBusyError extends Error {
   constructor() { super('并发已满'); this.name = 'SlotBusyError'; }
@@ -388,10 +410,11 @@ export class TaskService {
       return true;
     } catch (error) {
       const confirmation = error instanceof WorkspaceError && error.code === 'workspace.copy_confirmation';
-      const message = error instanceof WorkspaceError || error instanceof GitError ? error.message : error instanceof AppError ? error.body.message : '工作副本准备失败，请检查项目文件夹和磁盘空间。';
-      this.db.run('UPDATE workspace_preparations SET state=?,bytes=?,error=? WHERE task_id=?', confirmation ? 'confirmation_required' : 'failed', confirmation ? error.bytes ?? null : null, message, id);
+      const detail = describeWorkspacePrepError(error);
+      if (!confirmation) this.log(`[workspace] 准备任务 ${id} 副本失败（${detail.code ?? 'unknown'}）`);
+      this.db.run('UPDATE workspace_preparations SET state=?,bytes=?,error=? WHERE task_id=?', confirmation ? 'confirmation_required' : 'failed', confirmation ? error.bytes ?? null : null, detail.message, id);
       this.setStatus(id, confirmation ? 'draft' : 'failed');
-      if (!confirmation) this.emitError(id, null, { code: ErrorCode.AgentFailed, message, actions: [] });
+      if (!confirmation) this.emitError(id, null, { code: ErrorCode.AgentFailed, message: detail.message, actions: [] });
       return false;
     } finally { this.configuring.delete(id); }
   }

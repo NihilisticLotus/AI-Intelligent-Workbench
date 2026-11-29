@@ -379,6 +379,16 @@ const MIGRATIONS: string[] = [
      disabled INTEGER NOT NULL DEFAULT 1,
      PRIMARY KEY (task_id, skill_id)
    );`,
+  // v31：清除旧版可能含上游回显的 MCP 诊断与带凭据服务的工具快照。
+  `UPDATE mcp_servers SET last_error = NULL, status = CASE WHEN enabled = 1 THEN 'idle' ELSE 'disabled' END
+     WHERE last_error IS NOT NULL OR status = 'starting';
+   UPDATE mcp_servers SET tools_json = '[]', last_checked_at = NULL,
+     status = CASE WHEN enabled = 1 THEN 'idle' ELSE 'disabled' END
+     WHERE env_refs_json <> '{}' OR header_refs_json <> '{}';
+   CREATE INDEX IF NOT EXISTS idx_task_mcp_overrides_server ON task_mcp_overrides(server_id);
+   CREATE INDEX IF NOT EXISTS idx_task_skill_overrides_skill ON task_skill_overrides(skill_id);
+   CREATE INDEX IF NOT EXISTS idx_independent_attempts_created ON independent_request_attempts(created_at);
+   CREATE INDEX IF NOT EXISTS idx_summary_requests_created ON handoff_summary_requests(created_at);`,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

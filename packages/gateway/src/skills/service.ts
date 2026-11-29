@@ -2,7 +2,7 @@
 // - 所有技能以受控副本存于 <dataDir>/skills/<id>/，不向第三方工具目录写入任何文件或符号链接；
 // - 创建、编辑、导入全部强制过静态安全扫描器，命中高危或携带可执行脚本时默认禁止启用，须用户显式核对确认；
 // - 提供三层渐进式披露接口（L1 摘要目录 + 按需只读 aic_skills__list / aic_skills__read），零本机路径泄露且必套 2.1 防注入围栏。
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import {
@@ -25,6 +25,8 @@ import {
 } from './scanner';
 
 const SCAN_CACHE_TTL_MS = 15 * 60_000;
+const MAX_SCAN_RESULTS = 100;
+const MAX_CACHED_SCANS = 2;
 const SOURCE_LABELS: Record<SkillSourceKind, string> = {
   manual: '手动新建',
   upload: '文件/文件夹上传',
@@ -145,27 +147,42 @@ export class SkillService {
     try { return readFileSync(file, 'utf8'); } catch { return ''; }
   }
 
-  private writeSkillFiles(id: string, files: ReadonlyArray<{ path: string; content: string }>): SkillFileEntry[] {
+  private saveSkillFiles<T>(id: string, files: ReadonlyArray<{ path: string; content: string }>, save: (manifest: SkillFileEntry[]) => T): T {
     const dir = this.skillDir(id);
-    rmSync(dir, { recursive: true, force: true });
-    mkdirSync(dir, { recursive: true });
-    const manifest: SkillFileEntry[] = [];
-    for (const f of files) {
-      const rel = normalizeRelativeSkillPath(f.path);
-      const target = path.resolve(dir, rel);
-      const check = path.relative(dir, target);
-      if (check.startsWith('..') || path.isAbsolute(check)) {
-        throw Errors.badRequest(`技能文件路径非法：${rel}`);
-      }
-      mkdirSync(path.dirname(target), { recursive: true });
-      writeFileSync(target, f.content, 'utf8');
-      manifest.push({
-        path: rel,
-        kind: classifySkillFile(rel),
-        size: Buffer.byteLength(f.content, 'utf8'),
+    const stage = mkdtempSync(path.join(this.skillsRoot, 'stage-'));
+    const next = path.join(stage, 'next');
+    const backup = path.join(stage, 'backup');
+    let backedUp = false;
+    let installed = false;
+    try {
+      const manifest = files.map((file) => {
+        const rel = normalizeRelativeSkillPath(file.path);
+        const target = path.join(next, rel);
+        mkdirSync(path.dirname(target), { recursive: true });
+        writeFileSync(target, file.content, { encoding: 'utf8', flag: 'wx' });
+        return { path: rel, kind: classifySkillFile(rel), size: Buffer.byteLength(file.content, 'utf8') };
       });
+      if (existsSync(dir)) {
+        renameSync(dir, backup);
+        backedUp = true;
+      }
+      renameSync(next, dir);
+      installed = true;
+      const result = save(manifest.sort((a, b) => (a.path === 'SKILL.md' ? -1 : b.path === 'SKILL.md' ? 1 : a.path.localeCompare(b.path))));
+      backedUp = false;
+      return result;
+    } catch (error) {
+      if (installed) renameSync(dir, next);
+      if (backedUp) {
+        renameSync(backup, dir);
+        backedUp = false;
+      }
+      throw error;
+    } finally {
+      if (!backedUp) {
+        try { rmSync(stage, { recursive: true, force: true }); } catch { /* 已提交的技能仍然有效 */ }
+      }
     }
-    return manifest.sort((a, b) => (a.path === 'SKILL.md' ? -1 : b.path === 'SKILL.md' ? 1 : a.path.localeCompare(b.path)));
   }
 
   private ensureUniqueSlug(baseSlug: string, excludeId?: string): string {
@@ -197,13 +214,35 @@ export class SkillService {
   /** 在保存前预扫描技能正文及附属文件，供界面实时标红/标黄提醒。 */
   scanContent(input: ScanSkillContentBody): SkillScanReport {
     const body = ScanSkillContentBody.parse(input);
-    const files: Array<{ path: string; content: string }> = [{ path: 'SKILL.md', content: body.markdown }];
-    for (const extra of body.extraFiles) {
+    if (body.skillId) return scanSkillPackage(this.editedFiles(this.getRow(body.skillId), body.markdown));
+    return scanSkillPackage(this.newFiles(body.markdown, body.extraFiles));
+  }
+
+  private newFiles(markdown: string, extras: ReadonlyArray<{ path: string; content: string }>) {
+    const files = [{ path: 'SKILL.md', content: markdown }];
+    const seen = new Set<string>(['skill.md']);
+    for (const extra of extras) {
       const rel = normalizeRelativeSkillPath(extra.path);
-      if (rel.toLowerCase() === 'skill.md') continue;
+      const key = rel.toLowerCase();
+      if (seen.has(key) || [...seen].some((other) => other.startsWith(key + '/') || key.startsWith(other + '/'))) {
+        throw Errors.badRequest('技能包含重名文件或文件与文件夹名称冲突');
+      }
+      seen.add(key);
       files.push({ path: rel, content: extra.content });
     }
-    return scanSkillPackage(files);
+    return files;
+  }
+
+  private editedFiles(row: SkillRow, markdown: string) {
+    const files = [{ path: 'SKILL.md', content: markdown }];
+    const dir = this.skillDir(row.id);
+    for (const file of safeJson<SkillFileEntry[]>(row.files_json, [])) {
+      if (file.path.toLowerCase() === 'skill.md') continue;
+      const rel = normalizeRelativeSkillPath(file.path);
+      try { files.push({ path: rel, content: readFileSync(path.join(dir, rel), 'utf8') }); }
+      catch { throw Errors.invalidState('无法读取技能附属文件，已保留原来的技能'); }
+    }
+    return files;
   }
 
   /** 新建或上传导入一个技能包。命中高危或带可执行脚本且未确认风险时，默认以未启用状态保存。 */
@@ -214,14 +253,7 @@ export class SkillService {
     const description = (body.description !== undefined ? body.description : (parsed.description ?? '')).trim().slice(0, 1024);
     const version = (body.version !== undefined ? body.version : (parsed.version ?? '')).trim().slice(0, 64);
 
-    const files: Array<{ path: string; content: string }> = [{ path: 'SKILL.md', content: body.markdown }];
-    const seen = new Set<string>(['skill.md']);
-    for (const extra of body.extraFiles) {
-      const rel = normalizeRelativeSkillPath(extra.path);
-      if (seen.has(rel.toLowerCase())) continue;
-      seen.add(rel.toLowerCase());
-      files.push({ path: rel, content: extra.content });
-    }
+    const files = this.newFiles(body.markdown, body.extraFiles);
 
     const scan = scanSkillPackage(files);
     const contentHash = computeSkillContentHash(files);
@@ -231,10 +263,9 @@ export class SkillService {
 
     const id = newId('sk');
     const slug = this.ensureUniqueSlug(normalizeSkillSlug(parsed.name || name));
-    const manifest = this.writeSkillFiles(id, files);
     const ts = now();
 
-    try {
+    this.saveSkillFiles(id, files, (manifest) => {
       this.db.run(
         `INSERT INTO skills (
           id, slug, name, description, version, content_hash, source_kind, source_label,
@@ -259,10 +290,7 @@ export class SkillService {
         ts,
         ts,
       );
-    } catch (err) {
-      rmSync(this.skillDir(id), { recursive: true, force: true });
-      throw err;
-    }
+    });
 
     return this.get(id);
   }
@@ -274,7 +302,7 @@ export class SkillService {
     const currentFiles = safeJson<SkillFileEntry[]>(row.files_json, []);
     let scan = SkillScanReport.parse(safeJson(row.scan_json, null));
     let contentHash = row.content_hash;
-    let nextFiles = currentFiles;
+    let nextContent: Array<{ path: string; content: string }> | null = null;
     let nextRisksApproved = !!row.risks_approved;
 
     let nextName = body.name ?? row.name;
@@ -283,22 +311,14 @@ export class SkillService {
 
     if (body.markdown !== undefined) {
       // 重建当前技能完整文件集用于重新扫描（保留既有 references/scripts/assets）
-      const fullFiles: Array<{ path: string; content: string }> = [{ path: 'SKILL.md', content: body.markdown }];
-      const dir = this.skillDir(id);
-      for (const f of currentFiles) {
-        if (f.path.toLowerCase() === 'skill.md') continue;
-        const p = path.resolve(dir, f.path);
-        if (existsSync(p)) {
-          try { fullFiles.push({ path: f.path, content: readFileSync(p, 'utf8') }); } catch { /* ignore */ }
-        }
-      }
+      const fullFiles = this.editedFiles(row, body.markdown);
       scan = scanSkillPackage(fullFiles);
       contentHash = computeSkillContentHash(fullFiles);
-      nextFiles = this.writeSkillFiles(id, fullFiles);
+      nextContent = fullFiles;
       const parsed = parseSkillFrontmatter(body.markdown);
-      if (body.name === undefined && parsed.name) nextName = parsed.name;
-      if (body.description === undefined && parsed.description) nextDesc = parsed.description;
-      if (body.version === undefined && parsed.version) nextVersion = parsed.version;
+      if (body.name === undefined && parsed.name) nextName = parsed.name.slice(0, 80);
+      if (body.description === undefined && parsed.description) nextDesc = parsed.description.slice(0, 1024);
+      if (body.version === undefined && parsed.version) nextVersion = parsed.version.slice(0, 64);
       // 内容发生变更后，如仍命中高危/脚本且本次未显式 approveRisks，须重新确认
       nextRisksApproved = requiresApprovalOf(scan) ? body.approveRisks === true : true;
     } else if (body.approveRisks !== undefined) {
@@ -316,7 +336,7 @@ export class SkillService {
 
     const nextAgents = body.agents !== undefined ? [...new Set(body.agents)] : safeJson<AgentKind[]>(row.agents_json, []);
     const ts = now();
-    this.db.run(
+    const save = (nextFiles: SkillFileEntry[]) => this.db.run(
       `UPDATE skills
        SET name = ?, description = ?, version = ?, content_hash = ?,
            agents_json = ?, enabled = ?, has_scripts = ?, script_files_json = ?,
@@ -336,6 +356,8 @@ export class SkillService {
       ts,
       id,
     );
+    if (nextContent) this.saveSkillFiles(id, nextContent, save);
+    else save(currentFiles);
 
     return this.get(id);
   }
@@ -377,7 +399,8 @@ export class SkillService {
         checkedSources.push({ sourceKind, label, available: false, foundCount: 0, skippedReason: '目录不存在' });
         return;
       }
-      const found = scanDirectoryForSkills(safeDir, sourceKind, label);
+      const remaining = MAX_SCAN_RESULTS - candidates.length;
+      const found = remaining > 0 ? scanDirectoryForSkills(safeDir, sourceKind, label, remaining) : [];
       checkedSources.push({ sourceKind, label, available: true, foundCount: found.length });
       for (const bundle of found) {
         const candidateId = newId('cand');
@@ -415,6 +438,9 @@ export class SkillService {
     }
 
     const scanId = newId('scan');
+    while (this.scanCache.size >= MAX_CACHED_SCANS) {
+      this.scanCache.delete(this.scanCache.keys().next().value!);
+    }
     this.scanCache.set(scanId, { createdAt: now(), candidates: candidateMap });
     return SkillLocalScanResult.parse({ scanId, checkedSources, candidates });
   }
@@ -459,8 +485,7 @@ export class SkillService {
       const ts = now();
 
       if (existing) {
-        const manifest = this.writeSkillFiles(existing.id, bundle.files);
-        this.db.run(
+        this.saveSkillFiles(existing.id, bundle.files, (manifest) => this.db.run(
           `UPDATE skills
            SET name = ?, description = ?, version = ?, content_hash = ?,
                source_kind = ?, source_label = ?, enabled = ?,
@@ -481,14 +506,12 @@ export class SkillService {
           JSON.stringify(manifest),
           ts,
           existing.id,
-        );
+        ));
         imported.push(this.toSummary(this.getRow(existing.id)));
       } else {
         const id = newId('sk');
         const slug = this.ensureUniqueSlug(bundle.slug);
-        const manifest = this.writeSkillFiles(id, bundle.files);
-        try {
-          this.db.run(
+        this.saveSkillFiles(id, bundle.files, (manifest) => this.db.run(
             `INSERT INTO skills (
               id, slug, name, description, version, content_hash, source_kind, source_label,
               agents_json, enabled, has_scripts, script_files_json, risks_approved, scan_json, files_json,
@@ -511,11 +534,7 @@ export class SkillService {
             JSON.stringify(manifest),
             ts,
             ts,
-          );
-        } catch (err) {
-          rmSync(this.skillDir(id), { recursive: true, force: true });
-          throw err;
-        }
+        ));
         imported.push(this.toSummary(this.getRow(id)));
       }
     }
@@ -596,7 +615,7 @@ export class SkillService {
       const desc = s.description ? `：${s.description.slice(0, 120)}` : '';
       return `- ${s.slug}（${s.name}）${desc}`;
     });
-    return `\n\n工作台已为当前任务挂载以下技能包（仅列出摘要以节省上下文；当任务需要对应流程或规范时，请调用 aic_skills__read 读取完整说明）：\n${lines.join('\n')}`;
+    return `\n\n当任务需要对应流程时，请调用 aic_skills__read 读取技能说明。\n${wrapProvenance('external_data', '工作台技能摘要', lines.join('\n'))}`;
   }
 
   /** L1/L2 工具返回：aic_skills__list（始终包裹 2.1 external_data 围栏）。 */
@@ -652,18 +671,27 @@ export class SkillService {
       };
     }
 
-    const dir = this.skillDir(skill.id);
-    const target = path.resolve(dir, entry.path);
-    const check = path.relative(dir, target);
-    if (check.startsWith('..') || path.isAbsolute(check) || !existsSync(target)) {
+    let rawText: string;
+    try {
+      const row = this.getRow(skill.id);
+      const dir = this.skillDir(skill.id);
+      const files = skill.files.map((file) => {
+        const relative = normalizeRelativeSkillPath(file.path);
+        const target = path.join(dir, relative);
+        const stat = lstatSync(target);
+        if (!stat.isFile() || stat.nlink !== 1 || stat.size !== file.size) throw Errors.invalidState('技能文件已变化');
+        return { path: relative, content: readFileSync(target, 'utf8') };
+      });
+      if (computeSkillContentHash(files) !== row.content_hash) throw Errors.invalidState('技能文件与已扫描的版本不一致');
+      rawText = files.find((file) => file.path === entry.path)!.content;
+    } catch {
       return {
-        text: wrapProvenance('external_data', `技能 ${skill.name}`, `无法读取技能文件「${entry.path}」。`),
+        text: wrapProvenance('external_data', `技能 ${skill.name}`, '技能文件不可用或与已扫描版本不一致，请在能力中心重新保存并核对。'),
         isError: true,
         skillName: skill.name,
       };
     }
 
-    const rawText = readFileSync(target, 'utf8');
     const formatted = formatMcpToolResult(
       `技能:${skill.name}`,
       entry.path,

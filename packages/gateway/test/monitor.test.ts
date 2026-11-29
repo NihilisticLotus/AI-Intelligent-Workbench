@@ -1,11 +1,12 @@
 // 2.2 监控告警、调用账本与花费上限阀门综合测试（全程离线 + 演示 Agent，零付费模型调用）
 import { afterEach, describe, expect, it } from 'vitest';
+import { createFakeAdapter } from '@aic/adapters';
 import {
   ErrorActionKey, ErrorCode, FeatureKey, MonitorOverview, UsageCapEvaluation,
 } from '@aic/protocol';
-import { MonitorService } from '../src/monitor';
+import { localDayBounds, localMonthBounds, MonitorService } from '../src/monitor';
 import { LAN_ALIAS, LAN_SELECTION, startLanGateway } from './fixtures/lan-gateway';
-import { makeProject, startGw, type TestGw } from './helpers';
+import { makeProject, startGw, testGate, type TestGw } from './helpers';
 
 let gw: TestGw | undefined;
 
@@ -38,6 +39,23 @@ function insertTurnUsage(
 }
 
 describe('2.2 监控告警、调用账本与花费上限阀门', () => {
+  it('夏令时切换日与月按各自的本地午夜结算', () => {
+    const previous = process.env.TZ;
+    process.env.TZ = 'America/New_York';
+    try {
+      const sample = Date.parse('2026-11-01T16:00:00Z');
+      expect(localDayBounds(sample)).toEqual({
+        start: Date.parse('2026-11-01T04:00:00Z'), end: Date.parse('2026-11-02T05:00:00Z'), dateKey: '2026-11-01',
+      });
+      expect(localMonthBounds(sample)).toEqual({
+        start: Date.parse('2026-11-01T04:00:00Z'), end: Date.parse('2026-12-01T05:00:00Z'),
+      });
+    } finally {
+      if (previous === undefined) delete process.env.TZ;
+      else process.env.TZ = previous;
+    }
+  });
+
   it('跨自然日与跨自然月正确清零并按诚实口径汇总（订阅制不伪造 $0，已报告费用不重复叠加）', async () => {
     gw = await startGw({ fakeSpeed: 0 });
     const token = await gw.pair('本机测试');
@@ -306,6 +324,9 @@ describe('2.2 监控告警、调用账本与花费上限阀门', () => {
       });
       expect(runTaskRes.status).toBe(201);
       const runTaskId = runTaskRes.json.id as string;
+      await expect.poll(() => slowGw.gw.services.db.get(
+        "SELECT 1 FROM events WHERE task_id = ? AND type = 'thought.delta' LIMIT 1", runTaskId,
+      )).toBeDefined();
 
       // 在回合进行中立刻设置 block_all 的 10 Token 上限，并写入已有 100 Token 消耗
       insertTurnUsage(slowGw, {
@@ -372,6 +393,55 @@ describe('2.2 监控告警、调用账本与花费上限阀门', () => {
       },
     });
     expect(afterDel.status).toBe(201);
+  });
+
+  it('排队时新增后台上限，已送达的回合继续，等候回合不会送达', async () => {
+    const fixture = await startGw();
+    gw = fixture;
+    const token = await fixture.pair();
+    const project = await makeProject(fixture, token);
+    const base = createFakeAdapter({ speed: 0 });
+    const firstStarted = testGate();
+    const finishFirst = testGate();
+    let delivered = 0;
+    fixture.gw.services.agents.register({
+      ...base,
+      async spawn(options) {
+        const conn = await base.spawn(options);
+        const prompt = conn.prompt.bind(conn);
+        conn.prompt = async (...args) => {
+          delivered++;
+          if (delivered === 1) {
+            firstStarted.open();
+            await finishFirst.wait;
+          }
+          return prompt(...args);
+        };
+        return conn;
+      },
+    });
+    const task = (source: string) => fixture.api('POST', '/tasks', { token, body: {
+      projectId: project.id, agent: 'fake', permission: 'readonly', prompt: '离线排队夹具', source,
+    } });
+    const first = await task('manual');
+    expect(first.status).toBe(201);
+    try {
+      await firstStarted.wait;
+      const second = await task('automation');
+      expect(second.status).toBe(201);
+      await expect.poll(async () => (await fixture.api('GET', `/tasks/${second.json.id}`, { token })).json.status).toBe('queued');
+      insertTurnUsage(fixture, { taskId: first.json.id, messageId: 'm-queued-cap', at: Date.now(), usage: { totalTokens: 100 } });
+      const cap = await fixture.api('PUT', '/monitor/caps', { token, body: {
+        scope: 'global', agent: null, period: 'daily', maxTokens: 10, maxCostMicros: null,
+        currency: 'USD', enforcement: 'block_unattended', enabled: true,
+      } });
+      expect(cap.status).toBe(200);
+      finishFirst.open();
+      await fixture.gw.services.tasks.idle();
+      expect(delivered).toBe(1);
+      expect((await fixture.api('GET', `/tasks/${first.json.id}`, { token })).json.status).toBe('review');
+      expect((await fixture.api('GET', `/tasks/${second.json.id}`, { token })).json.status).toBe('paused');
+    } finally { finishFirst.open(); }
   });
 
   it('HTTP 接口鉴权、/hello 功能开关开启，以及局域网只读边界（GET 200，PUT/DELETE 403）', async () => {

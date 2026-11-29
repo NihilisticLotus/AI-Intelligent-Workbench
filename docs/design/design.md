@@ -1,6 +1,7 @@
 # AI Console 设计文档
 
-> 版本 0.4.73 · 2026-11-29 · 状态：设计中
+> 版本 0.4.74 · 2026-11-29 · 状态：设计中
+> v0.4.74 同步第二阶段独立复审。技能内容、扫描与审批绑定到同一版本，MCP 权限在每次执行前重新核对，排队任务及交接后台请求在发送前检查用量上限。v31 清理旧版 MCP 诊断和有凭据服务的工具缓存。详见 [第二阶段复审验收](../acceptance/step-2.4.md#2026-11-29-第二阶段独立复审)。
 > v0.4.73 同步第 1.7 步手机真机验收闭环（ISSUE-0149 关闭）及现场发现的两项修复：远程确认被电脑拒绝/超时/离线时主文案直接返回明确结果（不再固定写“请在电脑上确认”，ISSUE-0189）；非 Git/Git 工作副本准备遇底层文件系统错误按 `EBUSY/EPERM/EACCES`、`ENAMETOOLONG`、`ENOSPC`、`ENOENT` 分类输出不泄路径的可理解中文提示并记脱敏错误码日志（ISSUE-0190）。见 [step-1.7.md](../acceptance/step-1.7.md#2026-11-29-阶段-7手机真机验收通过第-17-步结项)。
 > v0.4.72 同步第二阶段第 2.4 步能力中心（下）技能库（Skills）、全包静态安全扫描与本机只读导入：新增共享协议 `packages/protocol/src/skills.ts`（零本机路径回传，本机扫描使用不透明 `scanId` + `candidateId`）；SQLite 迁移至 v30 新增 `skills` 与 `task_skill_overrides`；实现全包静态安全扫描器 `skills/scanner.ts`（YAML Frontmatter 解析 + 6 大类指令/供应链威胁与附带脚本检测，精确到文件与行号）、强凭据防火墙只读扫描器 `skills/importer.ts`（`assertNotCredentialPath` 拒绝一切凭据文件与第三方工具根目录，仅放行纯 `skills/` 子目录与非凭据目录）及统一技能库 `skills/service.ts`（受控副本存于 `<dataDir>/skills/<id>/`，不向第三方目录写文件或建联接）；经 `McpHub` 与独立 Agent 落地三层渐进式披露（L1 摘要目录 + 按需 `aic_skills__list` / `aic_skills__read` 附带 2.1 防注入围栏与 8,000 字分页回查）；新增 `/api/v1/skills*` 与 `/api/v1/tasks/:id/skills`。见 [step-2.4.md](../acceptance/step-2.4.md)。
 > v0.4.71 同步第 2.3-R 步审查修复与 MCP 网关架构升级（方案 A）：新增常驻 Stdio 单实例进程池 `mcp/pool.ts`（空闲 10 分钟回收、崩溃自愈、2 MB 单行上限防 OOM、Windows `npx`/npm `.cmd` 垫片无 Shell 解析为 `node.exe` 直启与 `server.ts` 退出回收）；新增任务级受控内存溢出缓存 `mcp/overflow.ts`，超 8,000 字改为 UTF-16 安全头尾摘要截断（前 70% + 后 30%）并配套只读分页回查工具 `aic_mcp__read_output`；升级全局渐进式工具发现（跨服务 >25 工具或 >24 KB Schema 自动收敛为全局统一 3 元工具）；完整兼容 Streamable HTTP `event: message` SSE、`notifications/initialized`、`Mcp-Session-Id` 复用与 `tools/list` 游标分页（上限 500 工具）；修复独立 Agent MCP 报错锁死任务、`patch()` 未清旧工具与 `test()` 并发停用竞态。见 [step-2.3.md](../acceptance/step-2.3.md)。
@@ -1872,6 +1873,16 @@ config_backups (id TEXT PRIMARY KEY, agent_id TEXT, path TEXT, blob_ref TEXT, re
 - **全包静态安全扫描器（`packages/gateway/src/skills/scanner.ts`）**：解析标准 `SKILL.md` YAML Frontmatter，逐行扫描 `SKILL.md` 及全部附属文件，覆盖 6 大类威胁（伪造 2.1 防伪封条、诱导绕过审批或忽略系统指令、窃取 `.env`/凭据目录、零宽/BiDi/Tag 隐写字符、高危管道下载执行/混淆载荷、改写长期记忆或全局规则后门）与可执行脚本检测；输出 `safe`/`warn`/`danger` 及精确文件/行号与可视化摘录；凡命中 `danger` 或含脚本文件的技能默认禁止启用（`enabled=false, risksApproved=false`），须人工核对确认后才可放行，且修改正文后自动重扫。
 - **凭据路径防火墙与本机只读导入（`packages/gateway/src/skills/importer.ts`）**：`assertNotCredentialPath()` 同时校验逻辑与物理路径（防符号链接越界），硬编码禁止读取 `.credentials*`、`auth.json`、`.env`、`.aic-data`、`~/.ssh`、`~/.workbuddy` 及第三方工具配置根目录，仅允许只读扫描 `~/.agents/skills`、各工具纯 `skills/` 子目录或用户显式指定的非凭据目录；通过不透明 `scanId` + `candidateId` 回传候选清单与扫描结果（零本机路径泄露），确认后只读复制到工作台受控库。
 - **三层渐进式双端挂载**：独立 Agent 系统提示词附带极轻 L1 摘要目录，`McpHub` 向独立 Agent 与第三方 ACP 会话统一暴露只读工具 `aic_skills__list` / `aic_skills__read`（强制路径越界拒绝、8,000 字头尾摘要 + `aic_mcp__read_output` 溢出翻页、2.1 `external_data` 防注入围栏）；新增 `/api/v1/skills*`（管理写与扫描导入均 `requireLocal`）与 `/api/v1/tasks/:id/skills`。
+
+### 25.11 第二阶段独立复审后的执行约束
+
+- 本机技能导入只读取显式技能包，跳过联接、符号链接及多重硬链接文件。限制目录扫描量与候选缓存。技能文件变更先通过风险门禁，再成套替换副本和数据库清单，失败时保留上个版本。Agent 读取前验证扫描记录所对应的内容哈希，技能发现摘要标为外部资料。
+- 外部 MCP 调用先展示具体服务和工具，再按任务权限取得授权。独立 Agent 与 ACP 桥接均拒绝只读任务直接调用外部工具，仍可读取任务已启用的只读目录、技能和历史输出。ACP 可在会话建立时列目录，工具调用限定在当前回合。审批等待、凭据解密和独占排队后重新核对运行配置。
+- Stdio 客户端等待旧进程回收后启动替换进程。HTTP 客户端只接收匹配当前请求的响应帧，SSE 收到结果即可结束当前请求。带会话标识的 HTTP 404 触发一次共享重握手。工具清单和正文剥离已知认证值，上游 RPC 错误返回固定提示。
+- v31 保留 MCP 配置及加密凭据，清理可能回显旧凭据的缓存。带凭据的服务需要在能力页重新测试。局域网可以查看能力状态和切换当前任务的挂载。全局管理、连接测试与本机扫描在主机进行，局域网 MCP 列表隐藏命令、参数、地址及认证字段。
+- 用量上限覆盖排队后实际送达的任务回合，以及工作台发起的交接摘要、探针和自动纠正。达限时，已经送达模型的回合正常收尾。自然日和自然月按各端点的本地午夜计算。
+
+#### 历史设计待验证项
 | 写各家的配置文件出错 | 可能弄坏 Agent 原有设置 | 先备份、显示差异、用户确认；一键还原；格式不认识的文件只读不写 |
 | Skill 目录位置变化 | Agent 升级后不再读原目录 | 每次启动校验联接是否被识别；不识别时提示并改用 `skills_*` 工具 |
 | 桌面软件类 MCP 被多个会话同时调用 | Blender、Houdini 状态互相干扰 | 按服务器设为“独占”，排队调用 |

@@ -151,6 +151,12 @@ export function CapabilitiesPage({
   const mountedRef = useRef(true);
   const reqIdRef = useRef(0);
   const skillReqIdRef = useRef(0);
+  const parseRequest = useRef(0);
+  const resetParse = () => {
+    parseRequest.current++;
+    setParsing(false);
+    setParseResult(null);
+  };
 
   const loadSkills = useCallback(async (soft = false) => {
     const id = ++skillReqIdRef.current;
@@ -204,7 +210,7 @@ export function CapabilitiesPage({
     if (remote) return;
     setTab('mcp');
     setPasteText('');
-    setParseResult(null);
+    resetParse();
     setFormError(null);
     setEditing(emptyForm());
   };
@@ -212,32 +218,34 @@ export function CapabilitiesPage({
   const openEdit = (srv: McpServerSummary) => {
     if (remote) return;
     setPasteText('');
-    setParseResult(null);
+    resetParse();
     setFormError(null);
     setEditing(formFromServer(srv));
   };
 
   const runSmartParse = async () => {
     if (remote || parsing || !pasteText.trim()) return;
+    const request = ++parseRequest.current;
+    const current = () => mountedRef.current && parseRequest.current === request;
     setParsing(true);
     setFormError(null);
     try {
       const res = await api.parseMcp(pasteText);
-      if (!mountedRef.current) return;
+      if (!current()) return;
       setParseResult(res);
       setEditing(formFromCandidate(res.candidates[0]!));
       toast(`已识别为 ${formatLabel(res.format)}，请核对后保存`);
     } catch (err) {
-      if (!mountedRef.current) return;
+      if (!current()) return;
       setFormError(toApiError(err).message);
     } finally {
-      if (mountedRef.current) setParsing(false);
+      if (current()) setParsing(false);
     }
   };
 
   const submitForm = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editing || remote || saving) return;
+    if (!editing || remote || saving || parsing) return;
     const name = editing.name.trim();
     if (!name) { setFormError('请填写 MCP 名称'); return; }
     const args = editing.argsText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
@@ -446,7 +454,7 @@ export function CapabilitiesPage({
                 <section className="set-sec cap-section" aria-label={editing.id ? '编辑 MCP 服务' : '添加 MCP 服务'}>
                   <div className="cap-sec-head">
                     <h3>{editing.id ? `编辑 MCP：${editing.name}` : '添加 MCP 工具连接'}</h3>
-                    <button type="button" className="btn xs" disabled={saving} onClick={() => { setEditing(null); setParseResult(null); setFormError(null); }}>
+                    <button type="button" className="btn xs" disabled={saving} onClick={() => { setEditing(null); resetParse(); setFormError(null); }}>
                       收起
                     </button>
                   </div>
@@ -460,7 +468,7 @@ export function CapabilitiesPage({
                         placeholder={'例如：claude mcp add my-tools -e API_KEY=xxx -- npx -y @demo/mcp-server\n或粘贴 {"mcpServers": {...}} / https://mcp.example.com/mcp'}
                         value={pasteText}
                         disabled={remote || parsing}
-                        onChange={(e) => setPasteText(e.target.value)}
+                        onChange={(e) => { resetParse(); setPasteText(e.target.value); }}
                       />
                       <div className="cap-smart-acts">
                         <button type="button" className="btn" disabled={remote || parsing || !pasteText.trim()} onClick={() => void runSmartParse()}>
@@ -693,10 +701,10 @@ export function CapabilitiesPage({
 
                     {formError ? <p className="monitor-form-err" role="alert">{formError}</p> : null}
                     <div className="cap-form-acts">
-                      <button type="submit" className="btn primary" disabled={remote || saving}>
+                      <button type="submit" className="btn primary" disabled={remote || saving || parsing}>
                         {saving ? '保存中…' : (editing.id ? '保存修改' : '保存 MCP 服务')}
                       </button>
-                      <button type="button" className="btn" disabled={saving} onClick={() => { setEditing(null); setFormError(null); }}>
+                      <button type="button" className="btn" disabled={saving} onClick={() => { setEditing(null); resetParse(); setFormError(null); }}>
                         取消
                       </button>
                     </div>

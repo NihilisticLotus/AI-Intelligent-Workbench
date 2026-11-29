@@ -27,29 +27,39 @@ function pad2(n: number) {
 }
 
 /** 按指定时区偏移（同 Date.getTimezoneOffset，东八区为 -480）格式化 YYYY-MM-DD。 */
-export function localDateKey(utcMs: number, tzOffsetMinutes: number): string {
+export function localDateKey(utcMs: number, tzOffsetMinutes = new Date(utcMs).getTimezoneOffset()): string {
   const local = new Date(utcMs - tzOffsetMinutes * 60_000);
   return `${local.getUTCFullYear()}-${pad2(local.getUTCMonth() + 1)}-${pad2(local.getUTCDate())}`;
 }
 
 /** 计算给定时刻所在的本地自然日起止（半开区间 [start, end)）。 */
-export function localDayBounds(utcMs: number, tzOffsetMinutes = new Date(utcMs).getTimezoneOffset()) {
-  const local = new Date(utcMs - tzOffsetMinutes * 60_000);
+function localCalendarDate(utcMs: number, tzOffsetMinutes?: number): Date {
+  return new Date(utcMs - (tzOffsetMinutes ?? new Date(utcMs).getTimezoneOffset()) * 60_000);
+}
+
+function localMidnight(year: number, month: number, day: number, tzOffsetMinutes?: number): number {
+  return tzOffsetMinutes === undefined
+    ? new Date(year, month, day).getTime()
+    : Date.UTC(year, month, day) + tzOffsetMinutes * 60_000;
+}
+
+export function localDayBounds(utcMs: number, tzOffsetMinutes?: number) {
+  const local = localCalendarDate(utcMs, tzOffsetMinutes);
   const y = local.getUTCFullYear();
   const m = local.getUTCMonth();
   const d = local.getUTCDate();
-  const start = Date.UTC(y, m, d) + tzOffsetMinutes * 60_000;
-  const end = Date.UTC(y, m, d + 1) + tzOffsetMinutes * 60_000;
+  const start = localMidnight(y, m, d, tzOffsetMinutes);
+  const end = localMidnight(y, m, d + 1, tzOffsetMinutes);
   return { start, end, dateKey: `${y}-${pad2(m + 1)}-${pad2(d)}` };
 }
 
 /** 计算给定时刻所在的本地自然月起止（半开区间 [start, end)）。 */
-export function localMonthBounds(utcMs: number, tzOffsetMinutes = new Date(utcMs).getTimezoneOffset()) {
-  const local = new Date(utcMs - tzOffsetMinutes * 60_000);
+export function localMonthBounds(utcMs: number, tzOffsetMinutes?: number) {
+  const local = localCalendarDate(utcMs, tzOffsetMinutes);
   const y = local.getUTCFullYear();
   const m = local.getUTCMonth();
-  const start = Date.UTC(y, m, 1) + tzOffsetMinutes * 60_000;
-  const end = Date.UTC(y, m + 1, 1) + tzOffsetMinutes * 60_000;
+  const start = localMidnight(y, m, 1, tzOffsetMinutes);
+  const end = localMidnight(y, m + 1, 1, tzOffsetMinutes);
   return { start, end };
 }
 
@@ -201,10 +211,6 @@ export class MonitorService {
     return override ?? this.deps.now?.() ?? clockNow();
   }
 
-  private currentTz(nowMs: number) {
-    return this.deps.tzOffsetMinutes?.() ?? new Date(nowMs).getTimezoneOffset();
-  }
-
   private aggregateWindow(from: number, to: number): WindowAggregation {
     const global = createBucket();
     const byAgent = new Map<AgentKind, MutableBucket>();
@@ -285,6 +291,7 @@ export class MonitorService {
       const currency = typeof data?.cost?.currency === 'string' ? data.cost.currency.toUpperCase() : '';
       if (typeof amount !== 'number' || !Number.isFinite(amount) || amount < 0 || !/^[A-Z]{3}$/.test(currency)) continue;
       const micros = Math.round(amount * 1_000_000);
+      if (!Number.isSafeInteger(micros)) continue;
       if (row.session_id) activeSessionIds.add(row.session_id);
       const dedupeKey = `${row.session_id ?? row.task_id ?? 'anon'}:${currency}`;
       const existing = sessionMaxCost.get(dedupeKey);
@@ -317,6 +324,7 @@ export class MonitorService {
         const currency = typeof data?.cost?.currency === 'string' ? data.cost.currency.toUpperCase() : '';
         if (typeof amount !== 'number' || !Number.isFinite(amount) || amount < 0 || !/^[A-Z]{3}$/.test(currency)) continue;
         const micros = Math.round(amount * 1_000_000);
+        if (!Number.isSafeInteger(micros)) continue;
         const key = `${row.session_id}:${currency}`;
         const prev = baselineBefore.get(key) ?? 0;
         if (micros > prev) baselineBefore.set(key, micros);
@@ -325,7 +333,6 @@ export class MonitorService {
     for (const [key, item] of sessionMaxCost.entries()) {
       const prior = item.sessionId ? (baselineBefore.get(key) ?? 0) : 0;
       const delta = Math.max(0, item.micros - prior);
-      if (delta === 0 && prior > 0) continue;
       addCostToBucket(global, item.currency, delta, item.taskId);
       if (item.agent) addCostToBucket(agentBucket(item.agent), item.currency, delta, item.taskId);
       const pb = projectBucket(item.projectId, item.projectName);
@@ -428,7 +435,7 @@ export class MonitorService {
 
   evaluateCaps(nowMs?: number): UsageCapEvaluation[] {
     const ts = this.currentNow(nowMs);
-    const tz = this.currentTz(ts);
+    const tz = this.deps.tzOffsetMinutes?.();
     const day = localDayBounds(ts, tz);
     const month = localMonthBounds(ts, tz);
     const rules = this.listRules();
@@ -522,12 +529,12 @@ export class MonitorService {
 
   async overview(nowMs?: number): Promise<MonitorOverview> {
     const ts = this.currentNow(nowMs);
-    const tz = this.currentTz(ts);
+    const tz = this.deps.tzOffsetMinutes?.();
     const day = localDayBounds(ts, tz);
     const month = localMonthBounds(ts, tz);
     const dayKeys = recentLocalDayKeys(ts, 7, tz);
     const firstKeyParts = dayKeys[0]!.split('-').map(Number);
-    const sevenDaysStart = Date.UTC(firstKeyParts[0]!, firstKeyParts[1]! - 1, firstKeyParts[2]!) + tz * 60_000;
+    const sevenDaysStart = localMidnight(firstKeyParts[0]!, firstKeyParts[1]! - 1, firstKeyParts[2]!, tz);
 
     const todayAgg = this.aggregateWindow(day.start, day.end);
     const monthAgg = this.aggregateWindow(month.start, month.end);
@@ -715,7 +722,7 @@ export class MonitorService {
 
     return MonitorOverview.parse({
       generatedAt: ts,
-      timezoneOffsetMinutes: tz,
+      timezoneOffsetMinutes: tz ?? new Date(ts).getTimezoneOffset(),
       counts: { runningTasks, queuedTasks, pendingApprovals, todayFailedEvents },
       today: toTotals(todayAgg.global),
       month: toTotals(monthAgg.global),

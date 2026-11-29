@@ -2,7 +2,7 @@
 // - 强硬凭据黑名单守卫 assertNotCredentialPath：任何触碰登录凭据、令牌、.env、.aic-data、~/.ssh 或第三方工具根目录的路径一律抛错拒绝；
 // - 预设扫描源仅进入各工具显式白名单的纯 skills/ 子目录（绝不打开父目录或读取主配置文件）；
 // - 严禁跟随越界符号链接，单文件 ≤256 KB、单技能 ≤1 MB、最多 40 文件，严格只读不修改源目录。
-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, lstatSync, openSync, opendirSync, readSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import type { SkillLocalSourceKind, SkillSourceKind } from '@aic/protocol';
@@ -16,6 +16,7 @@ const MAX_SKILL_FILES = 40;
 const MAX_SINGLE_FILE_BYTES = 256 * 1024;
 const MAX_TOTAL_SKILL_BYTES = 1024 * 1024;
 const MAX_WALK_DEPTH = 3;
+const MAX_SCAN_ENTRIES = 2_000;
 
 /** 严禁触碰的敏感目录段（全小写比对） */
 const FORBIDDEN_DIR_SEGMENTS = new Set([
@@ -98,7 +99,7 @@ export const PRESET_LOCAL_SKILL_SOURCES: Record<SkillLocalSourceKind, PresetSour
 function checkPathSegments(resolved: string): void {
   const normalized = path.resolve(resolved);
   const parts = normalized.split(/[\\/]+/).filter(Boolean);
-  const lowerParts = parts.map((p) => p.toLowerCase());
+  const lowerParts = parts.map((p) => p.replace(/[. ]+$/, '').toLowerCase());
 
   for (let i = 0; i < lowerParts.length; i++) {
     const seg = lowerParts[i]!;
@@ -117,11 +118,8 @@ function checkPathSegments(resolved: string): void {
     }
   }
 
-  const base = lowerParts.at(-1) ?? '';
-  for (const re of FORBIDDEN_FILE_PATTERNS) {
-    if (re.test(base)) {
-      throw Errors.forbidden(`安全策略禁止读取凭据或敏感配置文件：${parts.at(-1)}`);
-    }
+  if (lowerParts.some((part) => FORBIDDEN_FILE_PATTERNS.some((re) => re.test(part)))) {
+    throw Errors.forbidden('安全策略禁止读取凭据或敏感配置文件');
   }
 }
 
@@ -130,11 +128,14 @@ export function assertNotCredentialPath(targetPath: string): string {
   const trimmed = targetPath.trim();
   if (!trimmed || trimmed.includes('\0')) throw Errors.badRequest('目录路径无效');
   const resolved = path.resolve(trimmed);
+  if (process.platform === 'win32' && (!/^[a-z]:[\\/]/i.test(resolved) || resolved.slice(2).includes(':'))) {
+    throw Errors.forbidden('仅支持本机磁盘上的技能目录');
+  }
   checkPathSegments(resolved);
   if (existsSync(resolved)) {
     let real: string;
     try {
-      real = realpathSync(resolved);
+      real = realpathSync.native(resolved);
     } catch {
       throw Errors.badRequest('无法访问目标路径');
     }
@@ -177,16 +178,14 @@ export function readSkillFolderSafely(
   const collected: Array<{ path: string; content: string; size: number }> = [];
   let totalBytes = 0;
 
+  // 先确认主文件存在，再读取附属内容。技能库根目录中的普通文件不进入扫描。
+  const hasMain = Array.from(readDirectory(realRoot)).some((entry) => entry.isFile() && entry.name.toLowerCase() === 'skill.md');
+  if (!hasMain) return null;
+  let remainingEntries = MAX_SCAN_ENTRIES;
   const walk = (dir: string, relPrefix: string, depth: number) => {
     if (depth > MAX_WALK_DEPTH || collected.length >= MAX_SKILL_FILES) return;
-    let entries;
-    try {
-      entries = readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const ent of entries) {
-      if (collected.length >= MAX_SKILL_FILES) break;
+    for (const ent of readDirectory(dir)) {
+      if (remainingEntries-- <= 0 || collected.length >= MAX_SKILL_FILES) break;
       const name = ent.name;
       if (name === '.git' || name === 'node_modules' || name === '__pycache__' || name === '.DS_Store') continue;
       const full = path.join(dir, name);
@@ -195,21 +194,23 @@ export function readSkillFolderSafely(
       // 每个文件/子目录都过一遍凭据防火墙，并防止符号链接逃逸出技能目录
       let lstat;
       try { lstat = lstatSync(full); } catch { continue; }
+      if (lstat.isSymbolicLink()) continue;
       let realEntry: string;
       try { realEntry = assertNotCredentialPath(full); } catch { continue; }
       const relFromRoot = path.relative(realRoot, realEntry);
       if (relFromRoot.startsWith('..') || path.isAbsolute(relFromRoot)) continue;
 
-      if (lstat.isDirectory() || (lstat.isSymbolicLink() && statSync(realEntry).isDirectory())) {
+      if (lstat.isDirectory()) {
         walk(realEntry, rel, depth + 1);
         continue;
       }
 
       let st;
       try { st = statSync(realEntry); } catch { continue; }
-      if (!st.isFile()) continue;
+      if (!st.isFile() || st.nlink !== 1) continue;
 
-      const safeRel = normalizeRelativeSkillPath(rel);
+      let safeRel: string;
+      try { safeRel = normalizeRelativeSkillPath(rel); } catch { continue; }
       if (st.size > MAX_SINGLE_FILE_BYTES || totalBytes + st.size > MAX_TOTAL_SKILL_BYTES) {
         if (isScriptSkillPath(safeRel)) {
           collected.push({ path: safeRel, content: '# （文件体积超出预览上限，仅登记脚本名用于安全提示）', size: st.size });
@@ -218,7 +219,23 @@ export function readSkillFolderSafely(
       }
 
       let buf: Buffer;
-      try { buf = readFileSync(realEntry); } catch { continue; }
+      try {
+        const fd = openSync(realEntry, 'r');
+        try {
+          const opened = fstatSync(fd);
+          if (!opened.isFile() || opened.nlink !== 1 || opened.ino !== st.ino || opened.dev !== st.dev) continue;
+          const capacity = Math.min(MAX_SINGLE_FILE_BYTES, MAX_TOTAL_SKILL_BYTES - totalBytes) + 1;
+          buf = Buffer.allocUnsafe(capacity);
+          let bytes = 0;
+          while (bytes < capacity) {
+            const read = readSync(fd, buf, bytes, capacity - bytes, null);
+            if (!read) break;
+            bytes += read;
+          }
+          if (bytes === capacity) continue;
+          buf = buf.subarray(0, bytes);
+        } finally { closeSync(fd); }
+      } catch { continue; }
       if (isLikelyBinary(buf)) {
         if (isScriptSkillPath(safeRel)) {
           collected.push({ path: safeRel, content: '# （二进制可执行文件，仅登记文件名用于安全提示）', size: buf.length });
@@ -261,11 +278,24 @@ export function readSkillFolderSafely(
   };
 }
 
+function* readDirectory(dir: string) {
+  let handle;
+  try { handle = opendirSync(dir); } catch { return; }
+  try {
+    for (let index = 0; index < MAX_SCAN_ENTRIES; index++) {
+      const entry = handle.readSync();
+      if (!entry) break;
+      yield entry;
+    }
+  } finally { handle.closeSync(); }
+}
+
 /** 扫描一个目录（可以是单个技能目录，也可以是包含多个技能子目录的公共目录）。 */
 export function scanDirectoryForSkills(
   dirPath: string,
   sourceKind: SkillSourceKind,
   sourceLabel: string,
+  limit = 60,
 ): ScannedLocalSkillBundle[] {
   const realDir = assertNotCredentialPath(dirPath);
   if (!existsSync(realDir) || !statSync(realDir).isDirectory()) return [];
@@ -276,15 +306,9 @@ export function scanDirectoryForSkills(
 
   // 2) 目录是技能库根目录，扫描其直接子目录（每个子目录里找 SKILL.md）
   const out: ScannedLocalSkillBundle[] = [];
-  let entries;
-  try {
-    entries = readdirSync(realDir, { withFileTypes: true });
-  } catch {
-    return [];
-  }
-  for (const ent of entries) {
-    if (out.length >= 60) break;
-    if (ent.name.startsWith('.') || ent.name === 'node_modules') continue;
+  for (const ent of readDirectory(realDir)) {
+    if (out.length >= Math.min(limit, 60)) break;
+    if (!ent.isDirectory() || ent.name.startsWith('.') || ent.name === 'node_modules') continue;
     const child = path.join(realDir, ent.name);
     let realChild: string;
     try { realChild = assertNotCredentialPath(child); } catch { continue; }

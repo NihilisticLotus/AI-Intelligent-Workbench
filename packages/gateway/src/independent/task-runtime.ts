@@ -258,21 +258,21 @@ export class IndependentTaskRuntime {
         try {
           if (!allowedTools.has(call.name)) return { role: 'tool', callId: call.id, name: call.name, outcome: 'error', text: '本次任务未声明这个工具，未执行' };
           if (isMcpTool && this.mcp) {
-            const mcpEntry = mcpBundle.dispatch.get(call.name)!;
             const args = call.arguments && typeof call.arguments === 'object' && !Array.isArray(call.arguments)
               ? (call.arguments as Record<string, unknown>)
               : {};
-            if (mcpEntry.mode !== 'global_search' && mcpEntry.mode !== 'global_describe' && mcpEntry.mode !== 'read_output' && mcpEntry.mode !== 'skill_list' && mcpEntry.mode !== 'skill_read') {
+            let refusal = '';
+            const authorize = async (server: string, tool: string, toolArgs: Record<string, unknown>) => {
               if (permission === 'readonly') {
-                rejected = true;
-                return { role: 'tool', callId: call.id, name: call.name, outcome: 'rejected', text: '只读权限不允许执行外部 MCP 工具调用' };
+                refusal = '只读权限不允许执行外部 MCP 工具调用';
+                throw Errors.forbidden(refusal);
               }
               clock?.pause();
               try {
-                const detailText = redact(JSON.stringify(args).slice(0, 2000), secrets);
+                const detailText = redact(JSON.stringify(toolArgs), secrets).slice(0, 2000);
                 const decision = await host.requestPermission({
                   toolId,
-                  title: `调用 MCP 工具：${call.name}`,
+                  title: `调用 MCP 工具：${server} / ${tool}`,
                   reason: '独立 Agent 请求调用已启用的 MCP 外部工具，请确认后执行。',
                   detail: detailText,
                   cwd: null,
@@ -280,24 +280,22 @@ export class IndependentTaskRuntime {
                   options: [{ id: 'allow', label: '允许一次', kind: 'allow_once' }, { id: 'reject', label: '拒绝', kind: 'reject_once' }],
                 }, signal);
                 if (signal.aborted || decision.outcome !== 'selected' || decision.optionId !== 'allow') {
-                  rejected = !signal.aborted;
-                  return {
-                    role: 'tool',
-                    callId: call.id,
-                    name: call.name,
-                    outcome: signal.aborted ? 'cancelled' : 'rejected',
-                    text: decision.outcome === 'selected' ? redact(decision.note || '用户未批准本次 MCP 工具调用', secrets) : 'MCP 调用审批已取消或超时',
-                  };
+                  refusal = decision.outcome === 'selected' ? redact(decision.note || '用户未批准本次 MCP 工具调用', secrets) : 'MCP 调用审批已取消或超时';
+                  throw Errors.forbidden(refusal);
                 }
               } finally { clock?.resume(); }
-            }
+            };
             try {
-              const res = await this.mcp.executeExposedTool(taskId, 'independent', call.name, args, signal);
+              const res = await this.mcp.executeExposedTool(taskId, 'independent', call.name, args, signal, authorize);
               ok = !res.isError;
               return { role: 'tool', callId: call.id, name: call.name, outcome: ok ? 'ok' : 'error', text: res.text };
             } catch (err) {
               if (signal.aborted) {
                 return { role: 'tool', callId: call.id, name: call.name, outcome: 'cancelled', text: 'MCP 工具调用已取消' };
+              }
+              if (refusal) {
+                rejected = true;
+                return { role: 'tool', callId: call.id, name: call.name, outcome: 'rejected', text: refusal };
               }
               const msg = redact(err instanceof Error ? err.message : String(err), secrets);
               return {

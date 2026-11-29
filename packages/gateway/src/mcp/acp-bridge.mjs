@@ -38,7 +38,7 @@ function callHub(payload) {
         }
       });
     });
-    req.setTimeout(50_000, () => req.destroy(new Error('MCP Hub 调用超时')));
+    req.setTimeout(31 * 60_000, () => req.destroy(new Error('MCP Hub 调用超时')));
     req.on('error', reject);
     req.end(data);
   });

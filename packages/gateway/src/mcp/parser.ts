@@ -60,7 +60,7 @@ export function validateMcpUrl(rawUrl: string): URL {
 }
 
 export function validateMcpEnvKey(key: string): void {
-  if (!SAFE_ENV_KEY_RE.test(key)) {
+  if (!SAFE_ENV_KEY_RE.test(key) || Object.hasOwn(Object.prototype, key)) {
     throw Errors.badRequest(`环境变量名无效：${key}（仅允许字母、数字与下划线）`);
   }
   if (isForbiddenSubprocessEnvKey(key)) {
@@ -77,7 +77,8 @@ export function validateMcpHeaderKey(key: string): void {
     throw Errors.badRequest(`请求头名称无效：${key}`);
   }
   const lower = key.toLowerCase();
-  if (['host', 'content-length', 'transfer-encoding', 'connection'].includes(lower)) {
+  if (['host', 'content-length', 'transfer-encoding', 'connection', 'accept', 'content-type',
+    'mcp-protocol-version', 'mcp-session-id'].includes(lower)) {
     throw Errors.badRequest(`不允许覆盖底层 HTTP 传输头：${key}`);
   }
 }

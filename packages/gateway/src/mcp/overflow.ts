@@ -69,12 +69,12 @@ export function safeSliceRange(text: string, rawStart: number, rawLimit: number)
   const len = text.length;
   let start = Math.max(0, Math.min(len, Math.floor(rawStart)));
   if (start > 0 && start < len && isLowSurrogate(text.charCodeAt(start)) && isHighSurrogate(text.charCodeAt(start - 1))) {
-    start += 1;
+    start -= 1;
   }
   const limit = Math.max(1, Math.floor(rawLimit));
   let end = Math.min(len, start + limit);
   if (end > start && end < len && isHighSurrogate(text.charCodeAt(end - 1)) && isLowSurrogate(text.charCodeAt(end))) {
-    end -= 1;
+    end = end - start === 1 ? end + 1 : end - 1;
   }
   return { start, end, slice: text.slice(start, end) };
 }
@@ -111,7 +111,7 @@ export class McpOverflowStore {
   private pruneExpired(): void {
     const cutoff = this.clock() - this.ttlMs();
     for (const [id, entry] of this.entries) {
-      if (entry.lastReadAt < cutoff) {
+      if (entry.lastReadAt <= cutoff) {
         this.entries.delete(id);
         this.totalChars = Math.max(0, this.totalChars - entry.content.length);
       }
@@ -127,7 +127,7 @@ export class McpOverflowStore {
   } {
     this.pruneExpired();
     const originalChars = input.content.length;
-    const maxEntry = this.maxEntryChars();
+    const maxEntry = Math.min(this.maxEntryChars(), this.maxTotalChars());
     const clipped = originalChars > maxEntry;
     const content = clipped ? safeSliceHead(input.content, maxEntry) : input.content;
 

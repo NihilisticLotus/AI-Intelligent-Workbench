@@ -131,9 +131,10 @@ export const PatchSkillBody = z.object({
 export type PatchSkillBody = z.infer<typeof PatchSkillBody>;
 
 export const ScanSkillContentBody = z.object({
+  skillId: SkillId.optional(),
   markdown: z.string().min(1, '请先提供技能内容').max(262_144),
   extraFiles: z.array(SkillExtraFileInput).max(32).default([]),
-}).strict();
+}).strict().refine((body) => !body.skillId || body.extraFiles.length === 0, '编辑预检使用已保存的附属文件');
 export type ScanSkillContentBody = z.infer<typeof ScanSkillContentBody>;
 
 export const ScanLocalSkillsBody = z.object({

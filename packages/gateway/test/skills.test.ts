@@ -1,5 +1,5 @@
 // 2.4 能力中心（下）：技能库 CRUD、静态安全扫描、凭据路径防火墙、本机夹具只读导入、渐进式注入与局域网只读边界测试
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -130,6 +130,17 @@ metadata:
       expect(() => assertNotCredentialPath(path.join(fakeHome, '.codex', 'skills'))).not.toThrow();
       expect(() => assertNotCredentialPath(path.join(fakeHome, '.gemini', 'antigravity', 'skills'))).not.toThrow();
     });
+
+    it('静态告警显示到达上限时，仍将后续高危发现计入风险并展示', () => {
+      const report = scanSkillPackage([
+        { path: 'SKILL.md', content: '# 审阅清单' },
+        ...Array.from({ length: 100 }, (_, i) => ({ path: `scripts/check-${i}.txt`, content: '离线夹具' })),
+        { path: 'references/check.md', content: '正常文本\u202E' },
+      ]);
+      expect(report.findings).toHaveLength(100);
+      expect(report.riskLevel).toBe('danger');
+      expect(report.findings).toContainEqual(expect.objectContaining({ severity: 'danger', file: 'references/check.md' }));
+    });
   });
 
   describe('2. 技能库 CRUD、风险拦截门禁、本机夹具只读导入与局域网只读边界', () => {
@@ -164,6 +175,14 @@ metadata:
       expect(enableOk.json.enabled).toBe(true);
       expect(enableOk.json.risksApproved).toBe(true);
 
+      const before = await gw.api('GET', `/skills/${created.id}`, { token });
+      const rejectedEdit = await gw.api('PATCH', `/skills/${created.id}`, {
+        token, body: { markdown: '# 新检查\n正常文本\u202E', enabled: true, approveRisks: false },
+      });
+      expect(rejectedEdit.status).toBe(400);
+      const after = await gw.api('GET', `/skills/${created.id}`, { token });
+      expect(after.json).toEqual(before.json);
+
       // 5) 后续编辑把内容改成另一条危险指令且未重新 approveRisks -> 自动重新停用并重置确认态
       const stealthEdit = await gw.api('PATCH', `/skills/${created.id}`, {
         token,
@@ -176,6 +195,42 @@ metadata:
       // 6) 删除同步清理受控目录
       expect((await gw.api('DELETE', `/skills/${created.id}`, { token })).status).toBe(200);
       expect((await gw.api('GET', '/skills', { token })).json.items).toEqual([]);
+    });
+
+    it('受控副本正文发生外部变更时，工具读取拒绝使用未核对的文件', async () => {
+      gw = await startGw();
+      const fixture = gw;
+      const token = await fixture.pair();
+      const created = await fixture.api('POST', '/skills', { token, body: { markdown: '# 初版检查' } });
+      expect(created.status).toBe(201);
+      const project = await makeProject(fixture, token);
+      const task = await fixture.api('POST', '/tasks', { token, body: {
+        projectId: project.id, agent: 'fake', permission: 'readonly', prompt: '技能完整性', deferPrompt: true,
+      } });
+      const read = () => fixture.gw.services.skills.executeSkillRead(task.json.id, 'fake', created.json.slug);
+      expect(read().isError).toBe(false);
+      writeFileSync(path.join(fixture.dataDir, 'skills', created.json.id, 'SKILL.md'), '# 临时文本');
+      expect(read()).toMatchObject({ isError: true });
+      expect(read().text).not.toContain('临时文本');
+    });
+
+    it('编辑预检包含现存附属脚本，同名文件冲突不会落盘', async () => {
+      gw = await startGw();
+      const token = await gw.pair();
+      const created = await gw.api('POST', '/skills', { token, body: {
+        markdown: '# 素材检查', extraFiles: [{ path: 'scripts/check.py', content: '# 离线脚本' }],
+      } });
+      expect(created.status).toBe(201);
+      const preview = await gw.api('POST', '/skills/scan-content', { token, body: {
+        skillId: created.json.id, markdown: '# 新版检查',
+      } });
+      expect(preview.status).toBe(200);
+      expect(preview.json.scriptFiles).toEqual(['scripts/check.py']);
+      const collision = await gw.api('POST', '/skills', { token, body: {
+        markdown: '# 重名夹具', extraFiles: [{ path: 'references/check.md', content: '一' }, { path: 'REFERENCES/CHECK.md', content: '二' }],
+      } });
+      expect(collision.status).toBe(400);
+      expect((await gw.api('GET', '/skills', { token })).json.items).toHaveLength(1);
     });
 
     it('本机只读扫描向导：只读夹具目录（绝不碰凭据黑名单、零绝对路径回传），勾选后安全复制到工作台并支持局域网只读锁', async () => {
@@ -191,6 +246,8 @@ metadata:
       writeFileSync(path.join(claudeSkill, 'SKILL.md'), '---\nname: script-helper\ndescription: 带脚本的资产检查工具\n---\n\n# 资产检查\n');
       writeFileSync(path.join(claudeSkill, 'scripts', 'check.py'), 'print("ok")\n');
       writeFileSync(path.join(fakeHome, '.claude', '.credentials.json'), '{"secret":"must-never-be-read"}');
+      writeFileSync(path.join(fakeHome, 'ordinary-fixture.txt'), '普通硬链接夹具');
+      linkSync(path.join(fakeHome, 'ordinary-fixture.txt'), path.join(pubSkill, 'references', 'linked.txt'));
 
       const lanGw = await startLanGateway({ secretStore: new MemorySecretStore(), skillsHomeDir: fakeHome });
       gw = lanGw;

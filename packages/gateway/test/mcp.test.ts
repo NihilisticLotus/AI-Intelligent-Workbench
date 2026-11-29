@@ -1,12 +1,14 @@
 // 2.3 / 2.3-R 能力中心（上）MCP 工具管家、常驻进程池、全局渐进式搜索、溢出分页回查、Streamable HTTP 与安全边界测试
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { FeatureKey, McpParseResult, McpServerSummary, McpTestResult, TaskMcpConnections, type IndependentTaskOptions } from '@aic/protocol';
-import { parseHttpMcpBody } from '../src/mcp/client';
+import { createFakeAdapter } from '@aic/adapters';
+import { HttpMcpSessionStore, parseHttpMcpBody, type McpRuntimeConfig } from '../src/mcp/client';
+import { McpOverflowStore } from '../src/mcp/overflow';
 import {
   MCP_FOLD_THRESHOLD, MCP_GLOBAL_FOLD_TOOL_THRESHOLD, MCP_TOOL_CALL, MCP_TOOL_DESCRIBE, MCP_TOOL_READ_OUTPUT, MCP_TOOL_SEARCH, McpHub,
 } from '../src/mcp/hub';
@@ -14,7 +16,7 @@ import { parseMcpInput } from '../src/mcp/parser';
 import { resolveNpmCmdShim, resolveStdioSpawn } from '../src/mcp/pool';
 import { MemorySecretStore } from '../src/secrets';
 import { LAN_ALIAS, LAN_SELECTION, startLanGateway } from './fixtures/lan-gateway';
-import { makeProject, startGw, type TestGw } from './helpers';
+import { makeProject, startGw, testGate, type TestGw } from './helpers';
 
 const FAKE_MCP = fileURLToPath(new URL('./fixtures/fake-mcp-server.mjs', import.meta.url));
 let gw: TestGw | undefined;
@@ -116,9 +118,9 @@ describe('2.3 / 2.3-R 能力中心（上）：MCP 工具管家与结果限流网
 
       // 1) 标准 npm .cmd 垫片被安全映射为 node.exe + cli.js
       const parsedShim = resolveNpmCmdShim(goodShim, process.execPath);
-      expect(parsedShim).toEqual({ command: process.execPath, args: [binScript] });
-      const viaPath = resolveStdioSpawn('demo-mcp', ['--flag'], { platform: 'win32', pathEnv: dir, nodeExecPath: process.execPath });
-      expect(viaPath).toEqual({ command: process.execPath, args: [binScript, '--flag'] });
+      expect(parsedShim).toEqual({ command: process.execPath, args: [realpathSync.native(binScript)] });
+      const viaPath = resolveStdioSpawn('demo-mcp', ['--flag'], { platform: 'win32', pathEnv: `"${dir}"`, nodeExecPath: process.execPath });
+      expect(viaPath).toEqual({ command: process.execPath, args: [realpathSync.native(binScript), '--flag'] });
 
       // 2) 非 Node .bat 脚本被明确拒绝
       expect(() => resolveStdioSpawn(badBat, [], { platform: 'win32', nodeExecPath: process.execPath })).toThrow(/批处理脚本/);
@@ -390,6 +392,7 @@ describe('2.3 / 2.3-R 能力中心（上）：MCP 工具管家与结果限流网
         2,
       );
       expect(sseParsed).toEqual({ jsonrpc: '2.0', id: 2, result: { ok: true } });
+      expect(() => parseHttpMcpBody('data: {"jsonrpc":"2.0","id":9,"result":{}}\n\n', 'text/event-stream', 2)).toThrow(/匹配/);
 
       let initCount = 0;
       let initializedSeen = false;
@@ -429,8 +432,12 @@ describe('2.3 / 2.3-R 能力中心（上）：MCP 工具管家与结果限流网
           if (msg.method === 'tools/list') {
             res.setHeader('content-type', 'text/event-stream');
             if (!msg.params?.cursor) {
-              res.end(`event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'ping_http', description: 'HTTP 第一页' }], nextCursor: 'page-2' } })}\n\n`);
+              const response = Buffer.from(`event: message\r\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'ping_http', description: 'HTTP 第一页 secret-header-val' }], nextCursor: ' page-2 ' } })}\r\n\r\n`);
+              const split = response.indexOf(Buffer.from('第')) + 1;
+              res.write(response.subarray(0, split));
+              setImmediate(() => res.write(response.subarray(split)));
             } else {
+              if (msg.params.cursor !== ' page-2 ') { res.writeHead(400).end(); return; }
               res.end(`event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'pong_http', description: 'HTTP 第二页' }] } })}\n\n`);
             }
             return;
@@ -473,6 +480,8 @@ describe('2.3 / 2.3-R 能力中心（上）：MCP 工具管家与结果限流网
       expect(okTest.status).toBe(200);
       expect(okTest.json.ok).toBe(true);
       expect(okTest.json.tools.map((t: { name: string }) => t.name)).toEqual(['ping_http', 'pong_http']);
+      expect(okTest.json.tools[0].description).toBe('HTTP 第一页 ***');
+      expect(okTest.text).not.toContain('secret-header-val');
       expect(initCount).toBe(1);
 
       // 2. 首次调用命中 404 自动重握手成功（initCount=2），下一次直接复用 sess-2（initCount 仍为 2），且响应中的密钥被脱敏
@@ -500,6 +509,32 @@ describe('2.3 / 2.3-R 能力中心（上）：MCP 工具管家与结果限流网
       });
       const metaTest = await gw.api('POST', `/mcp/servers/${metaSrv.json.id}/test`, { token, body: {} });
       expect(metaTest.json.ok).toBe(false);
+    });
+
+    it('多个请求遇到同一过期会话时只握手一次', async () => {
+      const sessions = new HttpMcpSessionStore();
+      const config: McpRuntimeConfig = {
+        id: 'offline', name: '会话夹具', url: 'http://127.0.0.1:3/', transport: 'http',
+        command: null, env: {}, args: [], headers: {},
+      };
+      let count = 0;
+      const initialize = async () => `session-${++count}`;
+      const expired = await sessions.session(config, initialize);
+      const result = await Promise.all([sessions.session(config, initialize, expired), sessions.session(config, initialize, expired)]);
+      expect(result[0]).toBe(result[1]);
+      expect(result[0]!.sessionId).toBe('session-2');
+      expect(count).toBe(2);
+    });
+
+    it('溢出翻页最小长度也能推进，合并字符完整且到期立即失效', () => {
+      let now = 100;
+      const overflow = new McpOverflowStore({ now: () => now, maxEntryChars: 10, maxTotalChars: 4, ttlMs: 10 });
+      const entry = overflow.put({ taskId: 't1', serverName: '服务', toolName: '工具', content: '🎮答复尾' });
+      expect(entry).toMatchObject({ storedChars: 4, clipped: true });
+      expect(overflow.read('t1', entry.id, 0, 1)).toMatchObject({ slice: '🎮', nextOffset: 2 });
+      expect(overflow.read('t2', entry.id)).toBeNull();
+      now += 10;
+      expect(overflow.read('t1', entry.id)).toBeNull();
     });
   });
 
@@ -540,7 +575,14 @@ describe('2.3 / 2.3-R 能力中心（上）：MCP 工具管家与结果限流网
       expect(conn2.servers[0]).toMatchObject({ id: mcpId, activeForTask: false, disabledForTask: true });
       expect(lanGw.gw.services.mcp.exposedToolsFor(taskId, 'fake').definitions).toHaveLength(0);
 
-      expect((await lanGw.api('GET', '/mcp/servers', { token: remoteToken, loopback: LAN_ALIAS })).status).toBe(200);
+      const remoteList = await lanGw.api('GET', '/mcp/servers', { token: remoteToken, loopback: LAN_ALIAS });
+      expect(remoteList.status).toBe(200);
+      expect(remoteList.json.items[0]).toMatchObject({ id: mcpId, command: null, args: [] });
+      const remoteOverride = await lanGw.api('PUT', `/tasks/${taskId}/mcp`, {
+        token: remoteToken, loopback: LAN_ALIAS, body: { disabledServerIds: [] },
+      });
+      expect(remoteOverride.status).toBe(200);
+      expect(remoteOverride.json.servers[0].activeForTask).toBe(true);
       expect((await lanGw.api('GET', `/tasks/${taskId}/mcp`, { token: remoteToken, loopback: LAN_ALIAS })).status).toBe(200);
 
       for (const [method, url, body] of [
@@ -553,6 +595,78 @@ describe('2.3 / 2.3-R 能力中心（上）：MCP 工具管家与结果限流网
         const res = await lanGw.api(method, url, { token: remoteToken, loopback: LAN_ALIAS, body });
         expect(res.status, `${method} ${url}`).toBe(403);
       }
+    });
+
+    it('ACP 桥接只在当前回合接收调用，且只读任务不会执行外部工具', async () => {
+      const fixture = await startGw();
+      gw = fixture;
+      const token = await fixture.pair();
+      const created = await fixture.api('POST', '/mcp/servers', { token, body: {
+        name: '桥接夹具', transport: 'stdio', command: process.execPath, args: [FAKE_MCP],
+      } });
+      expect((await fixture.api('POST', `/mcp/servers/${created.json.id}/test`, { token, body: {} })).json.ok).toBe(true);
+      const project = await makeProject(fixture, token);
+      const base = createFakeAdapter({ speed: 0 });
+      const route = '/internal/mcp/rpc';
+      const outcomes: number[] = [];
+      let bridgeToken = '';
+      let toolName = '';
+      fixture.gw.services.agents.register({
+        ...base,
+        async spawn(options) {
+          bridgeToken = options.mcpServers?.find((server) => server.name === 'aic-mcp-hub')?.env.find((env) => env.name === 'AIC_MCP_TOKEN')?.value ?? '';
+          const listed = await fixture.api('POST', route, { token: bridgeToken, body: { method: 'tools/list' } });
+          outcomes.push(listed.status);
+          toolName = listed.json.tools?.find((tool: { name: string }) => tool.name.endsWith('__counter'))?.name;
+          outcomes.push((await fixture.api('POST', route, { token: bridgeToken, body: { method: 'tools/call', name: toolName } })).status);
+          const conn = await base.spawn(options);
+          const prompt = conn.prompt.bind(conn);
+          conn.prompt = async (...args) => {
+            outcomes.push((await fixture.api('POST', route, { token: bridgeToken, body: { method: 'tools/call', name: toolName } })).status);
+            return prompt(...args);
+          };
+          return conn;
+        },
+      });
+      const task = await fixture.api('POST', '/tasks', { token, body: {
+        projectId: project.id, prompt: '桥接只读检查', agent: 'fake', permission: 'readonly',
+      } });
+      expect(task.status).toBe(201);
+      await fixture.gw.services.tasks.idle();
+      expect(outcomes).toEqual([200, 401, 403]);
+      expect((await fixture.api('POST', route, { token: bridgeToken, body: { method: 'tools/call', name: toolName } })).status).toBe(401);
+      const raw = await fixture.gw.services.mcp.executeExposedTool(task.json.id, 'fake', toolName, {});
+      expect(raw.text).toContain('"count":1');
+    });
+
+    it('审批等待时停用 MCP，旧调用不会再次启动或写回旧状态', async () => {
+      const fixture = await startGw();
+      gw = fixture;
+      const token = await fixture.pair();
+      const hub = fixture.gw.services.mcp;
+      const server = await hub.create({
+        name: '等待审批夹具', transport: 'stdio', command: process.execPath, args: [FAKE_MCP], url: null,
+        description: '', concurrency: 'exclusive', enabled: true, agents: [],
+      });
+      expect((await hub.test(server.id)).ok).toBe(true);
+      const project = await makeProject(fixture, token);
+      const task = await fixture.api('POST', '/tasks', { token, body: {
+        projectId: project.id, prompt: '等待审批夹具', agent: 'fake', permission: 'ask', deferPrompt: true,
+      } });
+      const target = hub.exposedToolsFor(task.json.id, 'fake').definitions.find((tool) => tool.name.endsWith('__counter'))!;
+      const offered = testGate();
+      const approved = testGate();
+      const pending = hub.executeExposedTool(task.json.id, 'fake', target.name, {}, undefined, async () => {
+        offered.open();
+        await approved.wait;
+      });
+      const rejected = expect(pending).rejects.toThrow(/配置已变化/);
+      await offered.wait;
+      try { await hub.patch(server.id, { enabled: false }); }
+      finally { approved.open(); }
+      await rejected;
+      expect(hub.hasPooledProcess(server.id)).toBe(false);
+      expect(hub.get(server.id)).toMatchObject({ status: 'disabled', lastCalledAt: null });
     });
 
     it('独立 Agent 审批调用 MCP 正常完成；当 MCP 运行时崩溃出错时优雅返回模型而不锁死任务', async () => {

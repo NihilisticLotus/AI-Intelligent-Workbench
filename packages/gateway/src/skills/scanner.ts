@@ -178,8 +178,9 @@ export function normalizeRelativeSkillPath(rawPath: string): string {
   }
   const segments = normalized.split('/');
   for (const seg of segments) {
-    if (!seg || seg === '.' || seg === '..') {
-      throw Errors.badRequest(`技能包内文件路径不允许包含越界片段：${rawPath}`);
+    if (!seg || /[<>:"|?*\x00-\x1f]|[. ]$/.test(seg)
+        || /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]) *(?:\.|$)/i.test(seg)) {
+      throw Errors.badRequest('技能包内文件路径包含不支持的名称');
     }
   }
   const joined = segments.join('/');
@@ -230,7 +231,12 @@ export function scanSkillPackage(
   const dedupe = new Set<string>();
 
   const pushFinding = (item: SkillScanFinding) => {
-    if (findings.length >= 100) return;
+    if (findings.length >= 100) {
+      if (item.severity !== 'danger') return;
+      const warning = findings.findIndex((finding) => finding.severity === 'warn');
+      if (warning === -1) return;
+      findings.splice(warning, 1);
+    }
     const key = `${item.file}:${item.line}:${item.category}:${item.title}`;
     if (dedupe.has(key)) return;
     dedupe.add(key);

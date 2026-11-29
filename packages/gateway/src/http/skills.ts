@@ -57,8 +57,8 @@ export function skillRoutes(s: Services) {
   });
 
   r.put('/tasks/:id/skills', async (c) => {
-    const row = s.tasks.getRow(c.req.param('id'));
     const body = await readBody(c, PutTaskSkillOverridesBody);
+    const row = s.tasks.getRow(c.req.param('id'));
     return c.json(s.skills.setTaskOverrides(row.id, row.agent, body.disabledSkillIds));
   });
 

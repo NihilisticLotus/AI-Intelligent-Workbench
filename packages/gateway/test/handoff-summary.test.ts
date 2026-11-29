@@ -74,6 +74,20 @@ async function setup(mode:'correct'|'wrong'|'invalid'|'timeout', window=4000) {
 }
 
 describe('交接摘要与探针',()=>{
+  it('后台用量达到上限时交接继续使用本地材料，摘要请求不发出', async () => {
+    const { s, id, seen, selection } = await setup('correct');
+    s.db.run('INSERT INTO turn_usage (task_id, message_id, usage_json, at) VALUES (?, ?, ?, ?)', id, 'm-summary-cap',
+      JSON.stringify({ source: 'agent', inputTokens: 100, outputTokens: 0, thoughtTokens: null, cacheReadTokens: null, cacheWriteTokens: null, totalTokens: 100 }),
+      Date.now());
+    s.monitor.upsertRule({
+      scope: 'global', agent: null, period: 'daily', maxTokens: 10, maxCostMicros: null,
+      currency: 'USD', enforcement: 'block_unattended', enabled: true,
+    });
+    expect((await previewHandoff(s, id, { agent: 'codex' }, { summaryModel: selection })).level).toBe('H4');
+    expect(seen).toHaveLength(0);
+    expect(s.db.all('SELECT id FROM handoff_summary_requests')).toHaveLength(0);
+  });
+
   it('正常发送入口生成 H3，两笔费用记在本任务并占用所有任务的摘要额度',async()=>{
     const {s,id,seen,task,settings}=await setup('correct');
     expect((await previewHandoff(s,id,{agent:'codex'})).level).toBe('H4');

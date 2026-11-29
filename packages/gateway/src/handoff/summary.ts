@@ -16,6 +16,7 @@ export function summaryRequests(s: Services, taskId: string, selection: Independ
     return port > 0 ? [port] : [];
   });
   async function request(instruction: string, text: string, schema: object) {
+    s.monitor.assertCanStartTurn('independent', 'delegated', undefined, taskId);
     const reply = await driver.complete({
       binding, messages:[{role:'user', text, attachments:[]}], checkpoint:null, maxOutputTokens:4096,
       systemPrompt:instruction+'。仅返回符合以下 JSON Schema 的 JSON 对象。\n'+JSON.stringify(schema),

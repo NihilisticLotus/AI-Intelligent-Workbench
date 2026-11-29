@@ -5,10 +5,10 @@
 //   2.1 环境变量白名单隔离、stdout 单行 2 MB 体积上限防 OOM、ProcessRegistry 登记与 killTree 整树清理。
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { killTree, redactExact } from '@aic/adapters';
+import { killTree } from '@aic/adapters';
 import type { ProcessRegistry } from '../processes';
 import { buildIsolatedSubprocessEnv } from '../security/env-policy';
 import { Errors } from '../util';
@@ -33,7 +33,8 @@ export interface StdioCallOptions {
 interface JsonRpcResponse {
   id?: unknown;
   result?: unknown;
-  error?: { code?: number; message?: string };
+  jsonrpc?: unknown;
+  error?: unknown;
 }
 
 interface PendingRpc {
@@ -63,6 +64,7 @@ export function resolveNpmCmdShim(
 ): { command: string; args: string[] } | null {
   let content: string;
   try {
+    if (statSync(shimPath).size > 64 * 1024) return null;
     content = readFileSync(shimPath, 'utf8');
   } catch {
     return null;
@@ -78,15 +80,18 @@ export function resolveNpmCmdShim(
   }
 
   // 2) npm 全局/本地生成的标准 .cmd 垫片："%_prog%"  "%dp0%\node_modules\pkg\bin.js" %*
-  const match = /"%dp0%[\\/]([^"\r\n]+?\.(?:m?js|cjs))"/i.exec(content)
-    ?? /"%~dp0[\\/]([^"\r\n]+?\.(?:m?js|cjs))"/i.exec(content);
+  const match = /^\s*(?:"%_prog%"\s+|node(?:\.exe)?\s+)"(?:%dp0%[\\/]|%~dp0[\\/]*)([^"\r\n]+?\.(?:m?js|cjs))"\s+%\*\s*$/im.exec(content);
   if (!match?.[1]) return null;
   const resolved = path.resolve(dir, match[1]);
   const rel = path.relative(dir, resolved);
   // 防止路径穿越出垫片所在目录
   if (rel.startsWith('..') || path.isAbsolute(rel)) return null;
-  if (!isFile(resolved)) return null;
-  return { command: nodeExecPath, args: [resolved] };
+  try {
+    const real = realpathSync.native(resolved);
+    const physicalRel = path.relative(realpathSync.native(dir), real);
+    if (physicalRel.startsWith('..') || path.isAbsolute(physicalRel) || !isFile(real)) return null;
+    return { command: nodeExecPath, args: [real] };
+  } catch { return null; }
 }
 
 /**
@@ -122,7 +127,8 @@ export function resolveStdioSpawn(
   const bareNoExt = lowerName.replace(/\.(exe|com|cmd|bat)$/i, '');
   const nodeDir = path.dirname(nodeExec);
   const pathDirs = [
-    ...(opts.pathEnv ?? process.env.PATH ?? '').split(path.delimiter).filter(Boolean),
+    ...(opts.pathEnv ?? process.env.PATH ?? '').split(';').map((entry) => entry.trim().replace(/^"([^"]+)"$/, '$1'))
+      .filter((entry) => path.isAbsolute(entry) && !entry.includes('"')),
     nodeDir,
   ];
 
@@ -181,15 +187,15 @@ class PooledStdioClient {
   private child: ChildProcess;
   readonly pid: number | undefined;
   private home: string;
-  private secrets: string[];
   private nextId = 1;
   private pending = new Map<number, PendingRpc>();
-  private stderrTail = '';
-  private stdoutBuf: Buffer = Buffer.alloc(0);
+  private stdoutParts: Buffer[] = [];
+  private stdoutBytes = 0;
   private alive = true;
   private closing = false;
   private idleTimer: NodeJS.Timeout | null = null;
   private initPromise: Promise<void> | null = null;
+  private shutdown: Promise<void> | null = null;
 
   constructor(
     private spec: StdioRuntimeSpec,
@@ -201,12 +207,11 @@ class PooledStdioClient {
     },
   ) {
     this.fingerprint = configFingerprint(spec);
-    this.secrets = Object.values(spec.env).filter(Boolean);
     const resolved = resolveStdioSpawn(spec.command, spec.args);
     this.home = mkdtempSync(path.join(tmpdir(), 'aic-mcp-'));
-    const env = buildIsolatedSubprocessEnv({ home: this.home, extraVars: spec.env });
 
     try {
+      const env = buildIsolatedSubprocessEnv({ home: this.home, extraVars: spec.env });
       this.child = spawn(resolved.command, resolved.args, {
         cwd: this.home,
         env,
@@ -229,18 +234,15 @@ class PooledStdioClient {
       });
     }
 
-    this.child.stderr?.on('data', (chunk: Buffer) => {
-      this.stderrTail = (this.stderrTail + chunk.toString('utf8')).slice(-800);
-    });
+    this.child.stderr?.resume();
     this.child.stdin?.on('error', () => { /* 进程提前退出时的 EPIPE 由 exit/error 统一处理 */ });
     this.child.stdout?.on('data', (chunk: Buffer) => this.handleStdoutChunk(chunk));
 
-    this.child.once('error', (err) => {
-      this.markDead(new Error(`无法启动 MCP 命令（${this.spec.command}）：${err.message}`));
+    this.child.once('error', () => {
+      this.markDead(new Error('无法启动 MCP 命令，请核对可执行程序和权限'));
     });
     this.child.once('exit', (code, sig) => {
-      const hint = this.stderrTail.trim() ? `：${redactExact(this.stderrTail.trim(), this.secrets).slice(0, 200)}` : '';
-      this.markDead(new Error(`MCP 进程提前退出（code=${code ?? 'null'}, signal=${sig ?? 'null'}）${hint}`));
+      this.markDead(new Error(`MCP 进程提前退出（code=${code ?? 'null'}, signal=${sig ?? 'null'}）`));
     });
   }
 
@@ -250,39 +252,38 @@ class PooledStdioClient {
 
   private handleStdoutChunk(chunk: Buffer): void {
     if (!this.alive) return;
-    this.stdoutBuf = this.stdoutBuf.length ? Buffer.concat([this.stdoutBuf, chunk]) : chunk;
-
-    let nlIndex = this.stdoutBuf.indexOf(0x0a); // '\n'
-    while (nlIndex !== -1) {
-      if (nlIndex > this.opts.maxStdoutLineBytes) {
+    let start = 0;
+    while (start < chunk.length) {
+      const newline = chunk.indexOf(0x0a, start);
+      const part = chunk.subarray(start, newline === -1 ? chunk.length : newline);
+      this.stdoutBytes += part.length;
+      if (this.stdoutBytes > this.opts.maxStdoutLineBytes) {
         void this.destroy(new Error(`MCP 进程单行输出超过 ${Math.round(this.opts.maxStdoutLineBytes / (1024 * 1024))} MB 安全上限，已中止并回收进程`));
         return;
       }
-      const lineBuf = this.stdoutBuf.subarray(0, nlIndex);
-      this.stdoutBuf = this.stdoutBuf.subarray(nlIndex + 1);
-      const line = lineBuf.toString('utf8').replace(/\r$/, '').trim();
+      if (part.length) this.stdoutParts.push(part);
+      if (newline === -1) return;
+      const line = (this.stdoutParts.length === 1 ? this.stdoutParts[0]! : Buffer.concat(this.stdoutParts, this.stdoutBytes)).toString('utf8').trim();
+      this.stdoutParts = [];
+      this.stdoutBytes = 0;
       if (line) this.handleLine(line);
-      nlIndex = this.stdoutBuf.indexOf(0x0a);
-    }
-
-    if (this.stdoutBuf.length > this.opts.maxStdoutLineBytes) {
-      void this.destroy(new Error(`MCP 进程单行输出超过 ${Math.round(this.opts.maxStdoutLineBytes / (1024 * 1024))} MB 安全上限，已中止并回收进程`));
+      start = newline + 1;
     }
   }
 
   private handleLine(line: string): void {
     let msg: JsonRpcResponse;
     try { msg = JSON.parse(line) as JsonRpcResponse; } catch { return; }
-    if (typeof msg.id !== 'number') return;
+    if (!msg || msg.jsonrpc !== '2.0' || typeof msg.id !== 'number' ||
+        Object.hasOwn(msg, 'result') === Object.hasOwn(msg, 'error')) return;
     const entry = this.pending.get(msg.id);
     if (!entry) return;
     this.pending.delete(msg.id);
     clearTimeout(entry.timer);
     entry.cleanupAbort?.();
     this.touchIdle();
-    if (msg.error) {
-      const m = msg.error.message ? redactExact(msg.error.message, this.secrets) : `MCP 错误 (${msg.error.code ?? -1})`;
-      entry.reject(new Error(m));
+    if (Object.hasOwn(msg, 'error')) {
+      entry.reject(new Error('MCP 进程返回了请求错误'));
     } else {
       entry.resolve(msg.result);
     }
@@ -324,7 +325,8 @@ class PooledStdioClient {
     if (!this.alive) return;
     this.alive = false;
     this.clearIdleTimer();
-    this.stdoutBuf = Buffer.alloc(0);
+    this.stdoutParts = [];
+    this.stdoutBytes = 0;
     this.rejectAll(err);
     if (this.pid) this.opts.processes?.exited(this.pid);
     this.cleanupHome();
@@ -344,7 +346,7 @@ class PooledStdioClient {
         protocolVersion: MCP_PROTOCOL_VERSION,
         capabilities: {},
         clientInfo: { name: 'ai-console', version: '0.1.0' },
-      }, callOpts);
+      }, { timeoutMs: callOpts.timeoutMs });
       this.notify('notifications/initialized');
     })();
     try {
@@ -411,21 +413,24 @@ class PooledStdioClient {
     });
   }
 
-  async destroy(reason = new Error('MCP 常驻进程已关闭')): Promise<void> {
-    if (this.closing) return;
+  destroy(reason = new Error('MCP 常驻进程已关闭')): Promise<void> {
+    if (this.shutdown) return this.shutdown;
+    if (!this.alive) return Promise.resolve();
     this.closing = true;
-    const wasAlive = this.alive;
     this.alive = false;
-    // 同步从进程池移除，确保在 killTree 期间不会被并发调用继续复用或误计入活跃槽位
-    this.opts.onDead(this);
     this.clearIdleTimer();
-    this.stdoutBuf = Buffer.alloc(0);
+    this.stdoutParts = [];
+    this.stdoutBytes = 0;
     this.rejectAll(reason);
-    if (this.pid) {
-      try { await killTree(this.pid); } catch { /* 进程可能已自行退出 */ }
-      if (wasAlive) this.opts.processes?.exited(this.pid);
-    }
-    this.cleanupHome();
+    this.shutdown = (async () => {
+      if (this.pid) {
+        try { await killTree(this.pid); } catch { /* 进程可能已自行退出 */ }
+        this.opts.processes?.exited(this.pid);
+      }
+      this.cleanupHome();
+      this.opts.onDead(this);
+    })();
+    return this.shutdown;
   }
 }
 
@@ -441,16 +446,15 @@ export class StdioMcpPool {
     } = {},
   ) {}
 
-  private acquire(spec: StdioRuntimeSpec): PooledStdioClient {
-    if (this.closed) throw Errors.invalidState('MCP 进程池已关闭');
+  private async acquire(spec: StdioRuntimeSpec, signal?: AbortSignal): Promise<PooledStdioClient> {
     const fp = configFingerprint(spec);
-    const existing = this.clients.get(spec.id);
-    if (existing && existing.isAlive() && existing.fingerprint === fp) {
-      return existing;
-    }
-    if (existing) {
-      this.clients.delete(spec.id);
-      void existing.destroy(new Error('MCP 配置已变更，正在重启进程'));
+    while (true) {
+      if (this.closed) throw Errors.invalidState('MCP 进程池已关闭');
+      if (signal?.aborted) throw new Error('MCP 调用已取消');
+      const existing = this.clients.get(spec.id);
+      if (!existing) break;
+      if (existing.isAlive() && existing.fingerprint === fp) return existing;
+      await existing.destroy(new Error('MCP 配置已变更，正在重启进程'));
     }
     const created = new PooledStdioClient(spec, {
       processes: this.opts.processes,
@@ -465,26 +469,24 @@ export class StdioMcpPool {
   }
 
   async rpc(spec: StdioRuntimeSpec, method: string, params: Record<string, unknown> | undefined, callOpts: StdioCallOptions): Promise<unknown> {
-    const client = this.acquire(spec);
+    const client = await this.acquire(spec, callOpts.signal);
     return client.rpc(method, params, callOpts);
   }
 
   async evict(serverId: string): Promise<void> {
     const existing = this.clients.get(serverId);
     if (!existing) return;
-    this.clients.delete(serverId);
     await existing.destroy(new Error('MCP 服务已停用或配置变更'));
   }
 
   async closeAll(): Promise<void> {
     this.closed = true;
     const all = [...this.clients.values()];
-    this.clients.clear();
     await Promise.allSettled(all.map((c) => c.destroy(new Error('工作台正在关闭，回收 MCP 进程'))));
   }
 
   activeCount(): number {
-    return this.clients.size;
+    return [...this.clients.values()].filter((client) => client.isAlive()).length;
   }
 
   has(serverId: string): boolean {

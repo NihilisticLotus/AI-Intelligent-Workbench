@@ -1,17 +1,17 @@
 // 能力中心 MCP 服务路由（全部走 /api/v1，写操作与测试连接均限制在本机执行）。
 import { Hono } from 'hono';
 import {
-  CreateMcpServerBody, McpParseRequestBody, PatchMcpServerBody, PutTaskMcpOverridesBody,
+  CreateMcpServerBody, McpBridgeRpcBody, McpParseRequestBody, PatchMcpServerBody, PutTaskMcpOverridesBody,
 } from '@aic/protocol';
 import type { Services } from '../services';
 import { parseMcpInput } from '../mcp/parser';
 import { requireLocal } from './access-guard';
-import { readBody, type Env } from './app';
+import { isLocalRequest, readBody, type Env } from './app';
 
 export function mcpRoutes(s: Services) {
   const r = new Hono<Env>();
 
-  r.get('/mcp/servers', (c) => c.json({ items: s.mcp.list(), nextCursor: null }));
+  r.get('/mcp/servers', (c) => c.json({ items: s.mcp.list(isLocalRequest(c)), nextCursor: null }));
 
   r.post('/mcp/parse', async (c) => {
     requireLocal(c, '请在这台电脑上解析并添加 MCP 配置');
@@ -48,16 +48,14 @@ export function mcpRoutes(s: Services) {
   });
 
   r.put('/tasks/:id/mcp', async (c) => {
-    const row = s.tasks.getRow(c.req.param('id'));
     const body = await readBody(c, PutTaskMcpOverridesBody);
+    const row = s.tasks.getRow(c.req.param('id'));
     return c.json(s.mcp.setTaskOverrides(row.id, row.agent, body.disabledServerIds));
   });
 
   r.post('/internal/mcp/rpc', async (c) => {
     const grant = s.mcp.authenticateBridge(c.req.header('authorization'));
-    let raw: unknown;
-    try { raw = await c.req.json(); } catch { raw = {}; }
-    const body = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+    const body = await readBody(c, McpBridgeRpcBody);
     return c.json(await s.mcp.handleBridgeRpc(grant, body, c.req.raw.signal));
   });
 

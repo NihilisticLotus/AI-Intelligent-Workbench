@@ -137,6 +137,7 @@ export class TaskService {
    * 会话还在启动（ensureRuntime 未完成）时也在这里，cancel / shutdown 都从这里取，不会漏掉启动中的回合。
    */
   private turnAborts = new Map<string, AbortController>();
+  private bridgePrompts = new Map<string, AbortSignal>();
   /** 最近一次推送 task.updated 的时间，以及等待中的节流推送 */
   private lastEmit = new Map<string, number>();
   private emitTimers = new Map<string, NodeJS.Timeout>();
@@ -429,7 +430,7 @@ export class TaskService {
       else {
         const latest = this.getRow(id);
         this.monitor?.assertCanStartTurn(latest.agent, latest.source ?? 'manual', undefined, id);
-        this.startTurn(id, latest.prompt);
+        this.startTurn(id, latest.prompt, [], [], undefined, latest.source ?? 'manual');
       }
     }
     return this.get(id);
@@ -618,7 +619,7 @@ export class TaskService {
         this.events.append({ type: 'task.created', taskId: id, sessionId: null, data: { task: this.get(id) } });
       });
       if (!await this.prepareNewWorkspace(id, !!body.deferPrompt)) return this.get(id);
-      if (!body.deferPrompt) { this.independentRuntime.assertReady(id); this.startTurn(id, body.prompt); }
+      if (!body.deferPrompt) { this.independentRuntime.assertReady(id); this.startTurn(id, body.prompt, [], [], undefined, source); }
       return this.get(id);
     }
     if (body.independent) throw Errors.badRequest('独立配置只能用于独立 Agent');
@@ -643,7 +644,7 @@ export class TaskService {
     this.events.append({ type: 'task.created', taskId: id, sessionId: null, data: { task } });
     if (!await this.prepareNewWorkspace(id, !!body.deferPrompt)) return this.get(id);
     if (body.deferPrompt) this.setStatus(id, 'draft');
-    else this.startTurn(id, body.prompt);
+    else this.startTurn(id, body.prompt, [], [], undefined, source);
     return this.get(id);
   }
 
@@ -932,13 +933,34 @@ export class TaskService {
       const handoffId=opts.handoff?.id ?? (resume ? prev?.handoff_id : null);
       const history = handoffId && this.history?.serverFor({taskId,sessionId,handoffId});
       if (history) secrets.push(...history.env.filter(entry => entry.name === 'AIC_HISTORY_TOKEN').map(entry => entry.value));
-      const mcpBridge = this.mcp?.bridgeFor({ taskId, sessionId, agent: row.agent }) ?? null;
+      const redactor = new StreamRedactor(secrets);
+      const sessionHost = this.host(taskId, sessionId, secrets, redactor);
+      const mcpBridge = this.mcp?.bridgeFor({
+        taskId, sessionId, agent: row.agent,
+        promptSignal: () => this.bridgePrompts.get(sessionId),
+        authorize: async (server, tool, args, signal) => {
+          if (this.getRow(taskId).permission_level === 'readonly') {
+            throw Errors.forbidden('只读权限不允许执行外部 MCP 工具调用');
+          }
+          if (!signal || signal.aborted) throw new AbortError();
+          const decision = await sessionHost.requestPermission({
+            toolId: newId('tool'), title: `调用 MCP 工具：${server} / ${tool}`,
+            reason: '当前 Agent 请求调用外部 MCP 工具，请核对参数。',
+            detail: redactText(JSON.stringify(args), secrets).slice(0, 2000), cwd: null,
+            operation: { tool: 'any', command: null, paths: [], complete: true, deletion: false },
+            options: [{ id: 'allow', kind: 'allow_once', label: '允许一次' }, { id: 'reject', kind: 'reject_once', label: '拒绝' }],
+          }, signal);
+          if (signal.aborted) throw new AbortError();
+          if (decision.outcome !== 'selected' || decision.optionId !== 'allow' || this.getRow(taskId).permission_level === 'readonly') {
+            throw Errors.forbidden('本次 MCP 工具调用未获批准');
+          }
+        },
+      }) ?? null;
       if (mcpBridge) secrets.push(...mcpBridge.env.filter(entry => entry.name === 'AIC_MCP_TOKEN').map(entry => entry.value));
       const mcpServers = [...(history ? [history] : []), ...(mcpBridge ? [mcpBridge] : [])];
-      const redactor = new StreamRedactor(secrets);
       const conn = await a.spawn({
         cwd: await this.runtimePath(taskId), model: row.model, effort: row.effort, permission: row.permission_level,
-        host: this.host(taskId, sessionId, secrets, redactor), sessionLabel: sessionId,
+        host: sessionHost, sessionLabel: sessionId,
         ...(spawnEnv ? { env: spawnEnv.env, profile: spawnEnv.account } : {}),
         ...(secrets.length ? { redact: secrets } : {}), ...(mcpServers.length ? { mcpServers } : {}),
         ...(resume ? { resume } : {}), ...(signal ? { signal } : {}), ...(launchModel ? { launchModel: true } : {}),
@@ -997,7 +1019,7 @@ export class TaskService {
   }
 
   /** 发一条用户消息并在后台跑一轮 */
-  private startTurn(taskId: string, text: string, attachments: AttachmentInfo[] = [], inputs: PromptAttachment[] = [], handoff?: {record:HandoffRecord;original:TaskRow;input:PromptInput}): string {
+  private startTurn(taskId: string, text: string, attachments: AttachmentInfo[] = [], inputs: PromptAttachment[] = [], handoff?: {record:HandoffRecord;original:TaskRow;input:PromptInput}, triggerSource: TaskSource = 'manual'): string {
     const messageId = newId('m');
     this.touch(taskId, true);
     if(text || attachments.length)this.events.append({ type: 'message.user', taskId, sessionId: this.runtimes.get(taskId)?.sessionId ?? null, data: { messageId, text, ...(attachments.length ? { attachments } : {}) } });
@@ -1007,7 +1029,7 @@ export class TaskService {
     this.turnAborts.set(taskId, abort);
     this.turnActivity.set(taskId, { startedAt: now(), action: '正在准备运行' });
     this.setStatus(taskId, 'running');
-    const turn = this.runTurn(taskId, messageId, text, abort, inputs,handoff);
+    const turn = this.runTurn(taskId, messageId, text, abort, inputs, handoff, triggerSource);
     this.turns.add(turn);
     void turn.finally(() => this.turns.delete(turn));
     return messageId;
@@ -1023,7 +1045,7 @@ export class TaskService {
     this.events.append({ type: 'error', taskId, sessionId, data: { error } });
   }
 
-  private async runTurn(taskId: string, messageId: string, text: string, abort: AbortController, attachments: PromptAttachment[], handoff?: {record:HandoffRecord;original:TaskRow;input:PromptInput}) {
+  private async runTurn(taskId: string, messageId: string, text: string, abort: AbortController, attachments: PromptAttachment[], handoff: {record:HandoffRecord;original:TaskRow;input:PromptInput} | undefined, triggerSource: TaskSource) {
     let rt: Runtime | undefined;
     const source = this.getRow(taskId).agent === 'independent' ? 'independent' : 'agent';
     let usage = emptyUsage(source);
@@ -1050,6 +1072,7 @@ export class TaskService {
         if (abort.signal.aborted) throw new AbortError();
         this.setStatus(taskId, 'running');
       }
+      this.monitor?.assertCanStartTurn(this.getRow(taskId).agent, triggerSource, undefined, taskId);
       this.turnActivity.set(taskId, { startedAt: now(), action: '正在准备运行' });
       if (this.getRow(taskId).workspace_kind === 'copy' && this.workspaces) {
         await this.workspaces.snapshot(taskId, '回合开始前'); this.syncWorkspace(taskId); snapshotStarted = true; void this.refreshChanges(taskId);
@@ -1058,6 +1081,7 @@ export class TaskService {
       const inline = !handoff && await this.workspaces?.artifactConflicts(taskId,'.aic/TASK.md');
       const promptText = inline ? (await this.taskSummaryText(taskId))+'\n## 本轮用户消息\n\n'+text : text;
       if (abort.signal.aborted) throw new AbortError();
+      this.monitor?.assertCanStartTurn(this.getRow(taskId).agent, triggerSource, undefined, taskId);
       this.turnActivity.set(taskId, { startedAt: now(), action: '正在处理任务' }); this.emitUpdated(taskId);
       rt.lastActive = now();
       this.activity.set(taskId, now());
@@ -1085,7 +1109,7 @@ export class TaskService {
         watchdog.unref?.();
       });
       delivered = true;
-      const prompt = rt.conn.prompt({ ...(handoff?.input ?? {text:promptText}), attachments }, abort.signal);
+      const prompt = this.promptRuntime(rt, { ...(handoff?.input ?? {text:promptText}), attachments }, abort.signal);
       let r: Awaited<typeof prompt>;
       try { r = await Promise.race([prompt, timeout]); }
       catch (error) {
@@ -1098,9 +1122,18 @@ export class TaskService {
       const handoffTurnCompleted = () => r.stopReason === 'end_turn' && !abort.signal.aborted && !this.approvalTimedOut.has(taskId);
       if(handoff && handoffTurnCompleted()) {
         const correction=await this.handoffs!.restatement(taskId,rt.sessionId,handoff.record);
-        if(correction) {
+        let canCorrect = !!correction;
+        if (correction) {
+          recordTurnUsage(this.db, this.events, taskId, rt.sessionId, messageId, usage);
+          try { this.monitor?.assertCanStartTurn(this.getRow(taskId).agent, 'delegated', undefined, taskId); }
+          catch (error) {
+            if (!(error instanceof AppError) || error.body.code !== ErrorCode.UsageCapExceeded) throw error;
+            canCorrect = false;
+          }
+        }
+        if(correction && canCorrect) {
           this.events.append({type:'session.notice',taskId,sessionId:rt.sessionId,data:{level:'warn',text:correction}});
-          const follow=await Promise.race([rt.conn.prompt({text:correction},abort.signal),timeout]);
+          const follow=await Promise.race([this.promptRuntime(rt,{text:correction},abort.signal),timeout]);
           if(follow.usage)recordTurnUsage(this.db,this.events,taskId,rt.sessionId,newId('m'),{...follow.usage,source});
           r=follow;
           this.db.run("UPDATE handoffs SET quality_json=json_set(quality_json,'$.restatement.corrected',json('true')) WHERE id=?",handoff.record.id);
@@ -1133,6 +1166,8 @@ export class TaskService {
       } else if (e instanceof AbortError || abort.signal.aborted) {
         this.setStatus(taskId, 'paused');
       } else if (e instanceof SlotBusyError) {
+        this.setStatus(taskId, 'paused');
+      } else if (e instanceof AppError && e.body.code === ErrorCode.UsageCapExceeded) {
         this.setStatus(taskId, 'paused');
       } else if (e instanceof AgentError) {
         this.onAgentError(taskId, rt, e);
@@ -1174,6 +1209,16 @@ export class TaskService {
       if (rt) rt.lastActive = now();
       // 进程在这一轮里被结束了（取消无响应等）：立即释放名额、记会话结束，不等下一条消息或空闲回收
       if (rt && rt.conn.isClosed?.() && this.runtimes.get(taskId) === rt) this.onExit(taskId, rt, true);
+    }
+  }
+
+  private async promptRuntime(rt: Runtime, input: PromptInput, signal: AbortSignal) {
+    const promptScope = new AbortController();
+    this.bridgePrompts.set(rt.sessionId, AbortSignal.any([signal, promptScope.signal]));
+    try { return await rt.conn.prompt(input, signal); }
+    finally {
+      this.bridgePrompts.delete(rt.sessionId);
+      promptScope.abort();
     }
   }
 
@@ -1288,7 +1333,7 @@ export class TaskService {
     if (a.infos.some((x) => x.kind === 'image') && visionOf(info ? { ...info, models: configModels ?? info.models } : undefined, switching?target?.model??null:row.model) === false) {
       throw new AppError(415, { code: ErrorCode.AttachmentUnsupported, message: (info?.displayName ?? row.agent) + ' · ' + (row.model ?? '当前模型') + ' 看不了图片', actions: [{ label: '换模型', action: 'task.switch_model', args: { taskId } }] });
     }
-    if (!switching || !target) return { taskId, messageId: this.startTurn(taskId, text, a.infos, a.inputs) };
+    if (!switching || !target) return { taskId, messageId: this.startTurn(taskId, text, a.infos, a.inputs, undefined, triggerSource) };
     if(!this.handoffs) throw Errors.invalidState('交接服务尚未就绪');
     this.checkTaskPermission(destination,row.permission_level,!!this.workspaces?.get(taskId));
     if(agent) this.checkPermission(agent,row.permission_level,!!this.workspaces?.get(taskId));
@@ -1324,7 +1369,7 @@ export class TaskService {
         });
         await this.handoffs.publish(taskId,this.handoffs.get(taskId,record.id));
         this.emitUpdated(taskId);
-        return {taskId,messageId:this.startTurn(taskId,text,a.infos,outgoing.files,{record,original:row,input})};
+        return {taskId,messageId:this.startTurn(taskId,text,a.infos,outgoing.files,{record,original:row,input},triggerSource)};
       } catch(error) {
         if(replacing) await this.failedHandoff(taskId,record,row);
         else {this.db.run("UPDATE handoffs SET state='failed' WHERE id=?",record.id);this.handoffs.progress(taskId,record.id,'send','failed');}

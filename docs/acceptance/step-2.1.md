@@ -72,3 +72,7 @@
 
 - 复核发现并修复 6 项问题：修复 `handoff/execution.ts` `input()` 二次清洗破坏已生成真实信封；将 `http/agents.ts` `fetchModels` 迁入统一出站门禁 `readMetadataJson` 并绑定本机 Gateway 端口拦截；加固 `egress.ts`（尾随点 `localhost.`、`isAddressAllowed` 的 `blockedLocalPorts` 校验、数字 `family` 参数）、`provenance.ts`（全角关键词、带档位闭合符、软连字符/Unicode Tag 清洗）与 `env-policy.ts`（禁止覆写 `PATH`/系统路径与 `NODE_TLS_REJECT_UNAUTHORIZED`）；补齐前端 `SecurityStatusSection` 卸载/竞态守卫与局域网 `PATCH` 最小字段裁剪、`AgentsPage` 跨页测试跳转保护。
 - 追加回归复验：`npm run typecheck`（4/4 通过）、`npm test`（**1,272 通过 / 5 跳过 / 0 失败**，新增 2 组回归测试项覆盖 `handoffs.input` 真实信封保留与 `profiles/:id/models/refresh` 出站拦截）、`npm run build` 通过。
+
+### 2026-11-29 第二阶段联动复核
+
+复核来源信封、出站来源和 Host／Origin 门禁到 MCP 与技能导入的接入。技能发现摘要补上外部资料标记，MCP 请求使用独立连接。审查结果与验证见 [第二阶段独立复审](step-2.4.md#2026-11-29-第二阶段独立复审)。

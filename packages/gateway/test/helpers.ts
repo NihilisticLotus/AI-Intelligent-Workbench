@@ -26,6 +26,13 @@ export interface TestGw {
 export interface ReqOpts { token?: string; cookie?: string; key?: string; body?: unknown; headers?: Record<string, string>; loopback?: '127.0.0.2' }
 export interface Res { status: number; headers: Record<string, string | string[] | undefined>; json: any; text: string }
 
+/** 离线并发测试用闸门，由用例显式放行。 */
+export function testGate() {
+  let open!: () => void;
+  const wait = new Promise<void>((resolve) => { open = resolve; });
+  return { wait, open };
+}
+
 export function rawRequest(port: number, method: string, p: string, o: ReqOpts = {}): Promise<Res> {
   return new Promise((resolve, reject) => {
     const host = o.loopback ?? '127.0.0.1';

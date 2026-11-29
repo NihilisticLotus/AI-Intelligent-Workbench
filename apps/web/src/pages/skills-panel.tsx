@@ -132,6 +132,23 @@ export function SkillsPanel({
   const [scanningContent, setScanningContent] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [readingFiles, setReadingFiles] = useState(false);
+  const editorRequest = useRef(0);
+  const uploadRequest = useRef(0);
+  const scanRequest = useRef(0);
+  const resetPreview = () => {
+    scanRequest.current++;
+    setPreviewScan(null);
+    setScanningContent(false);
+    setFormError(null);
+  };
+  const closeEditor = () => {
+    editorRequest.current++;
+    uploadRequest.current++;
+    setReadingFiles(false);
+    setEditing(null);
+    resetPreview();
+  };
 
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [detailsCache, setDetailsCache] = useState<Record<string, SkillDetail>>({});
@@ -154,9 +171,8 @@ export function SkillsPanel({
     if (openCreateToken && openCreateToken !== lastTokenRef.current) {
       lastTokenRef.current = openCreateToken;
       if (!remote) {
+        closeEditor();
         setWizardOpen(false);
-        setPreviewScan(null);
-        setFormError(null);
         setEditing(emptySkillForm());
       }
     }
@@ -167,24 +183,24 @@ export function SkillsPanel({
 
   const openCreate = () => {
     if (remote) return;
+    closeEditor();
     setWizardOpen(false);
-    setPreviewScan(null);
-    setFormError(null);
     setEditing(emptySkillForm());
   };
 
   const openEdit = async (srv: SkillSummary) => {
     if (remote || saving) return;
+    closeEditor();
+    const request = editorRequest.current;
     setWizardOpen(false);
-    setFormError(null);
-    setPreviewScan(srv.scan);
     try {
-      const detail = detailsCache[srv.id] ?? await api.skill(srv.id);
-      if (!mountedRef.current) return;
+      const detail = await api.skill(srv.id);
+      if (!mountedRef.current || editorRequest.current !== request) return;
       setDetailsCache((prev) => ({ ...prev, [srv.id]: detail }));
+      setPreviewScan(detail.scan);
       setEditing(formFromSkill(detail));
     } catch (e) {
-      if (mountedRef.current) toastError(toApiError(e));
+      if (mountedRef.current && editorRequest.current === request) toastError(toApiError(e));
     }
   };
 
@@ -194,7 +210,7 @@ export function SkillsPanel({
       return;
     }
     setExpandedId(srv.id);
-    if (detailsCache[srv.id]) return;
+    if (detailsCache[srv.id]?.updatedAt === srv.updatedAt) return;
     setLoadingDetailId(srv.id);
     try {
       const detail = await api.skill(srv.id);
@@ -203,69 +219,93 @@ export function SkillsPanel({
     } catch (e) {
       if (mountedRef.current) toastError(toApiError(e));
     } finally {
-      if (mountedRef.current) setLoadingDetailId(null);
+      if (mountedRef.current) setLoadingDetailId((current) => current === srv.id ? null : current);
     }
   };
 
-  const runContentScan = useCallback(async (markdown: string, extraFiles: SkillExtraFileInput[]) => {
+  const runContentScan = useCallback(async (markdown: string, extraFiles: SkillExtraFileInput[], skillId?: string) => {
     if (remote || !markdown.trim()) return;
+    const request = ++scanRequest.current;
+    const current = () => mountedRef.current && scanRequest.current === request;
     setScanningContent(true);
     setFormError(null);
     try {
-      const report = await api.scanSkillContent({ markdown, extraFiles });
-      if (!mountedRef.current) return;
+      const report = await api.scanSkillContent({ markdown, extraFiles, ...(skillId ? { skillId } : {}) });
+      if (!current()) return;
       setPreviewScan(report);
     } catch (e) {
-      if (mountedRef.current) setFormError(toApiError(e).message);
+      if (current()) setFormError(toApiError(e).message);
     } finally {
-      if (mountedRef.current) setScanningContent(false);
+      if (current()) setScanningContent(false);
     }
   }, [remote]);
 
   /** 支持用户选择单个 .md 文件或整个技能文件夹导入正文与附属文件。 */
   const handleFileUpload = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0 || !editing) return;
-    const files = Array.from(fileList).slice(0, 32);
-    let mainMd = '';
-    let inferredName = editing.name;
-    const extras: SkillExtraFileInput[] = [];
-
-    for (const file of files) {
-      if (file.size > 256 * 1024) continue;
-      const relRaw = ((file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name).replace(/\\/g, '/');
-      const segs = relRaw.split('/').filter(Boolean);
-      const rel = segs.length > 1 ? segs.slice(1).join('/') : segs[0]!;
-      if (segs.length > 1 && !inferredName) inferredName = segs[0]!;
-      const text = await file.text();
-      if (rel.toLowerCase() === 'skill.md' || (files.length === 1 && /\.md$/i.test(rel))) {
-        mainMd = text;
-        if (!inferredName) inferredName = file.name.replace(/\.md$/i, '');
-      } else if (rel && !rel.startsWith('.')) {
-        extras.push({ path: rel, content: text });
-      }
-    }
-
-    if (!mainMd) {
-      setFormError('所选文件中未找到 SKILL.md 或 Markdown 文件');
+    if (fileList.length > 33) {
+      setFormError('每个技能包最多包含 1 个主文件和 32 个附属文件');
       return;
     }
+    const files = Array.from(fileList);
+    if (files.some((file) => file.size > 256 * 1024) || files.reduce((total, file) => total + file.size, 0) > 1024 * 1024) {
+      setFormError('每个文件最多 256 KB，整个技能包最多 1 MB');
+      return;
+    }
+    resetPreview();
+    const request = ++uploadRequest.current;
+    const current = () => mountedRef.current && uploadRequest.current === request;
+    setReadingFiles(true);
+    try {
+      let mainMd = '';
+      let inferredName = editing.name;
+      const extras: SkillExtraFileInput[] = [];
 
-    const nextForm: SkillFormState = {
-      ...editing,
-      name: inferredName,
-      markdown: mainMd,
-      extraFiles: extras,
-      sourceKind: 'upload',
-      approveRisks: false,
-    };
-    setEditing(nextForm);
-    toast(`已载入技能文件（共 ${1 + extras.length} 个），正在自动安全扫描…`);
-    await runContentScan(mainMd, extras);
+      for (const file of files) {
+        const relRaw = ((file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name).replace(/\\/g, '/');
+        const segs = relRaw.split('/').filter(Boolean);
+        const rel = segs.length > 1 ? segs.slice(1).join('/') : segs[0]!;
+        if (segs.length > 1 && !inferredName) inferredName = segs[0]!;
+        const text = await file.text();
+        if (!current()) return;
+        if (rel.toLowerCase() === 'skill.md' || (files.length === 1 && /\.md$/i.test(rel))) {
+          mainMd = text;
+          if (!inferredName) inferredName = file.name.replace(/\.md$/i, '');
+        } else if (rel && !rel.startsWith('.')) {
+          extras.push({ path: rel, content: text });
+        }
+      }
+
+      if (!mainMd) {
+        setFormError('所选文件中未找到 SKILL.md 或 Markdown 文件');
+        return;
+      }
+      if (new TextEncoder().encode(JSON.stringify({ markdown: mainMd, extraFiles: extras })).length > 1024 * 1024 - 8192) {
+        setFormError('技能包编码后的内容超出上传上限，请精简正文或附属文件');
+        return;
+      }
+
+      const nextForm: SkillFormState = {
+        ...editing,
+        name: inferredName,
+        markdown: mainMd,
+        extraFiles: extras,
+        sourceKind: 'upload',
+        approveRisks: false,
+      };
+      setEditing(nextForm);
+      toast(`已载入技能文件（共 ${1 + extras.length} 个），正在自动安全扫描…`);
+      void runContentScan(mainMd, extras);
+    } catch {
+      if (current()) setFormError('无法读取所选文件，请重新选择');
+    } finally {
+      if (current()) setReadingFiles(false);
+    }
   };
 
   const submitForm = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editing || remote || saving) return;
+    if (!editing || remote || saving || readingFiles || scanningContent) return;
     if (!editing.markdown.trim()) {
       setFormError('请填写技能说明正文（SKILL.md）');
       return;
@@ -278,9 +318,9 @@ export function SkillsPanel({
           ...(editing.name.trim() ? { name: editing.name.trim() } : {}),
           description: editing.description.trim(),
           version: editing.version.trim(),
-          markdown: editing.markdown,
+          ...(detailsCache[editing.id]?.markdown === editing.markdown ? {} : { markdown: editing.markdown }),
           agents: editing.agents,
-          enabled: editing.enabled,
+          ...(detailsCache[editing.id]?.markdown === editing.markdown ? { enabled: editing.enabled } : {}),
           approveRisks: editing.approveRisks,
         };
         const updated = await api.patchSkill(editing.id, patch);
@@ -308,8 +348,7 @@ export function SkillsPanel({
             : `已添加技能「${created.name}」`,
         );
       }
-      setEditing(null);
-      setPreviewScan(null);
+      closeEditor();
       await onReload(true);
     } catch (err) {
       if (!mountedRef.current) return;
@@ -370,7 +409,7 @@ export function SkillsPanel({
     try {
       await api.deleteSkill(srv.id);
       if (!mountedRef.current) return;
-      if (editing?.id === srv.id) setEditing(null);
+      if (editing?.id === srv.id) closeEditor();
       if (expandedId === srv.id) setExpandedId(null);
       toast(`已删除技能「${srv.name}」`);
       await onReload(true);
@@ -458,7 +497,7 @@ export function SkillsPanel({
             className="btn"
             disabled={remote || saving}
             onClick={() => {
-              setEditing(null);
+              closeEditor();
               setWizardError(null);
               setWizardOpen((v) => !v);
             }}
@@ -610,7 +649,7 @@ export function SkillsPanel({
         <section className="set-sec cap-section" aria-label={editing.id ? '编辑技能' : '新建技能'}>
           <div className="cap-sec-head">
             <h3>{editing.id ? `编辑技能：${editing.name}` : '新建或上传技能包（SKILL.md）'}</h3>
-            <button type="button" className="btn xs" disabled={saving} onClick={() => { setEditing(null); setPreviewScan(null); setFormError(null); }}>
+            <button type="button" className="btn xs" disabled={saving} onClick={closeEditor}>
               收起
             </button>
           </div>
@@ -621,16 +660,16 @@ export function SkillsPanel({
               <div className="skill-upload-btns">
                 <label className="btn xs">
                   选择 .md 文件
-                  <input type="file" accept=".md,.txt" hidden disabled={remote || saving} onChange={(e) => void handleFileUpload(e.target.files)} />
+                  <input type="file" accept=".md" hidden disabled={remote || saving || readingFiles} onChange={(e) => { void handleFileUpload(e.target.files); e.target.value = ''; }} />
                 </label>
                 <label className="btn xs">
                   选择技能文件夹
                   <input
                     type="file"
                     hidden
-                    disabled={remote || saving}
+                    disabled={remote || saving || readingFiles}
                     {...({ webkitdirectory: '', directory: '' } as Record<string, string>)}
-                    onChange={(e) => void handleFileUpload(e.target.files)}
+                    onChange={(e) => { void handleFileUpload(e.target.files); e.target.value = ''; }}
                   />
                 </label>
               </div>
@@ -678,8 +717,11 @@ export function SkillsPanel({
                   rows={10}
                   className="skill-editor-ta"
                   value={editing.markdown}
-                  disabled={remote || saving}
-                  onChange={(e) => setEditing({ ...editing, markdown: e.target.value, approveRisks: false })}
+                  disabled={remote || saving || readingFiles}
+                  onChange={(e) => {
+                    resetPreview();
+                    setEditing({ ...editing, markdown: e.target.value, approveRisks: false });
+                  }}
                 />
               </label>
             </div>
@@ -708,8 +750,8 @@ export function SkillsPanel({
               <button
                 type="button"
                 className="btn"
-                disabled={remote || scanningContent || !editing.markdown.trim()}
-                onClick={() => void runContentScan(editing.markdown, editing.extraFiles)}
+                disabled={remote || saving || readingFiles || scanningContent || !editing.markdown.trim()}
+                onClick={() => void runContentScan(editing.markdown, editing.extraFiles, editing.id)}
               >
                 {scanningContent ? '正在安全预检…' : '运行静态安全预检'}
               </button>
@@ -732,10 +774,10 @@ export function SkillsPanel({
             {formError ? <p className="monitor-form-err" role="alert">{formError}</p> : null}
 
             <div className="cap-form-acts">
-              <button type="submit" className="btn primary" disabled={remote || saving}>
+              <button type="submit" className="btn primary" disabled={remote || saving || readingFiles || scanningContent}>
                 {saving ? '保存中…' : (editing.id ? '保存修改' : '保存到技能库')}
               </button>
-              <button type="button" className="btn" disabled={saving} onClick={() => { setEditing(null); setPreviewScan(null); setFormError(null); }}>
+              <button type="button" className="btn" disabled={saving} onClick={closeEditor}>
                 取消
               </button>
             </div>

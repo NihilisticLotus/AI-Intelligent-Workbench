@@ -185,3 +185,13 @@ export const PutTaskMcpOverridesBody = z.object({
   disabledServerIds: z.array(McpId).max(100),
 }).strict();
 export type PutTaskMcpOverridesBody = z.infer<typeof PutTaskMcpOverridesBody>;
+
+export const McpBridgeRpcBody = z.discriminatedUnion('method', [
+  z.object({ method: z.literal('tools/list') }).strict(),
+  z.object({
+    method: z.literal('tools/call'),
+    name: z.string().min(1).max(100),
+    arguments: z.record(z.string(), z.unknown()).default({}),
+  }).strict(),
+]);
+export type McpBridgeRpcBody = z.infer<typeof McpBridgeRpcBody>;

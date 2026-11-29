@@ -6,7 +6,7 @@
 import { createHash } from 'node:crypto';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
-import { redactExact } from '@aic/adapters';
+import { StringDecoder } from 'node:string_decoder';
 import { McpToolInfo, type McpTestStep } from '@aic/protocol';
 import type { ProcessRegistry } from '../processes';
 import { assertEgressUrl, createPinnedLookup, type EgressPolicyOptions } from '../security/egress';
@@ -45,9 +45,18 @@ export interface McpClientOptions {
 }
 
 interface JsonRpcResponse {
+  jsonrpc?: unknown;
   id?: unknown;
   result?: unknown;
   error?: { code?: number; message?: string };
+}
+
+/** MCP 服务的凭据只用于传输，回显在工具正文或清单时同样需要打码。 */
+function redactMcpSecrets(text: string, secrets: readonly string[]): string {
+  for (const secret of [...new Set(secrets)].filter(Boolean).sort((a, b) => b.length - a.length)) {
+    text = text.split(secret).join('***');
+  }
+  return text;
 }
 
 interface HttpSessionEntry {
@@ -59,65 +68,89 @@ interface HttpSessionEntry {
 /** HTTP Streamable MCP 会话缓存：复用 Mcp-Session-Id 避免每次 tools/call 重复握手。 */
 export class HttpMcpSessionStore {
   private sessions = new Map<string, HttpSessionEntry>();
+  private initializing = new Map<string, { fingerprint: string; abort: AbortController; ready: Promise<HttpSessionEntry> }>();
 
   private fingerprint(cfg: McpRuntimeConfig): string {
     const sortedHeaders = Object.entries(cfg.headers).sort(([a], [b]) => a.localeCompare(b));
     return createHash('sha256').update(JSON.stringify({ url: cfg.url, headers: sortedHeaders })).digest('hex');
   }
 
-  get(cfg: McpRuntimeConfig): { sessionId: string | null } | null {
+  private get(cfg: McpRuntimeConfig): HttpSessionEntry | undefined {
     const entry = this.sessions.get(cfg.id);
-    if (!entry) return null;
+    if (!entry) return undefined;
     if (Date.now() - entry.lastUsedAt > HTTP_SESSION_TTL_MS || entry.fingerprint !== this.fingerprint(cfg)) {
       this.sessions.delete(cfg.id);
-      return null;
+      return undefined;
     }
     entry.lastUsedAt = Date.now();
-    return { sessionId: entry.sessionId };
+    return entry;
   }
 
-  set(cfg: McpRuntimeConfig, sessionId: string | null): void {
-    this.sessions.set(cfg.id, {
-      fingerprint: this.fingerprint(cfg),
-      sessionId,
-      lastUsedAt: Date.now(),
+  session(cfg: McpRuntimeConfig, initialize: (signal: AbortSignal) => Promise<string | null>, expired?: HttpSessionEntry): Promise<HttpSessionEntry> {
+    const cached = this.get(cfg);
+    if (cached && cached !== expired) return Promise.resolve(cached);
+    if (cached) this.sessions.delete(cfg.id);
+    const fingerprint = this.fingerprint(cfg);
+    const pending = this.initializing.get(cfg.id);
+    if (pending?.fingerprint === fingerprint) return pending.ready;
+    pending?.abort.abort();
+    const abort = new AbortController();
+    const ready = initialize(abort.signal).then((sessionId) => {
+      if (abort.signal.aborted) throw new Error('MCP HTTP 握手已取消');
+      const entry = { fingerprint, sessionId, lastUsedAt: Date.now() };
+      this.sessions.set(cfg.id, entry);
+      return entry;
+    }).finally(() => {
+      if (this.initializing.get(cfg.id)?.abort === abort) this.initializing.delete(cfg.id);
     });
+    this.initializing.set(cfg.id, { fingerprint, abort, ready });
+    return ready;
   }
 
   evict(serverId: string): void {
     this.sessions.delete(serverId);
+    this.initializing.get(serverId)?.abort.abort();
+    this.initializing.delete(serverId);
   }
 
   clearAll(): void {
+    for (const id of this.initializing.keys()) this.evict(id);
     this.sessions.clear();
   }
 }
 
-function normalizeToolsBatch(raw: unknown): { tools: McpToolInfo[]; nextCursor: string | null } {
+function normalizeToolsBatch(raw: unknown, secrets: readonly string[]): { tools: McpToolInfo[]; nextCursor: string | null } {
   const rec = raw && typeof raw === 'object' ? (raw as { tools?: unknown; nextCursor?: unknown }) : {};
-  const list = Array.isArray(rec.tools) ? rec.tools : [];
+  if (!Array.isArray(rec.tools)) throw new Error('MCP 返回的工具清单格式无效');
+  const list = rec.tools;
   const out: McpToolInfo[] = [];
   for (const item of list) {
     if (!item || typeof item !== 'object') continue;
     const obj = item as Record<string, unknown>;
     if (typeof obj.name !== 'string' || !obj.name.trim()) continue;
-    const description = typeof obj.description === 'string' ? obj.description.slice(0, 1000) : '';
+    if (redactMcpSecrets(obj.name, secrets) !== obj.name) continue;
+    const description = typeof obj.description === 'string' ? redactMcpSecrets(obj.description, secrets).slice(0, 1000) : '';
     const rawSchema = obj.inputSchema && typeof obj.inputSchema === 'object' && !Array.isArray(obj.inputSchema)
       ? (obj.inputSchema as Record<string, unknown>)
       : { type: 'object', properties: {} };
+    const schemaText = JSON.stringify(rawSchema);
+    const safeSchema = secrets.some((secret) => secret &&
+      (schemaText.includes(secret) || schemaText.includes(JSON.stringify(secret).slice(1, -1))))
+      ? { type: 'object', properties: {} } : rawSchema;
     out.push(McpToolInfo.parse({
       name: obj.name.trim().slice(0, 128),
       description,
-      inputSchema: rawSchema,
+      inputSchema: safeSchema,
     }));
   }
-  const nextCursor = typeof rec.nextCursor === 'string' && rec.nextCursor.trim() ? rec.nextCursor.trim() : null;
+  const nextCursor = typeof rec.nextCursor === 'string' && rec.nextCursor.length ? rec.nextCursor : null;
   return { tools: out, nextCursor };
 }
 
 /** 自动翻页拉取 tools/list（兼容 nextCursor，带最大页数与总数上限防死循环）。 */
 async function listAllTools(
   fetchPage: (cursor?: string) => Promise<unknown>,
+  secrets: readonly string[],
 ): Promise<{ tools: McpToolInfo[]; pages: number; capped: boolean }> {
   const seenNames = new Set<string>();
   const seenCursors = new Set<string>();
@@ -129,7 +162,7 @@ async function listAllTools(
   while (pages < MCP_MAX_LIST_PAGES) {
     pages++;
     const raw = await fetchPage(cursor);
-    const batch = normalizeToolsBatch(raw);
+    const batch = normalizeToolsBatch(raw, secrets);
     for (const tool of batch.tools) {
       if (seenNames.has(tool.name)) continue;
       seenNames.add(tool.name);
@@ -139,7 +172,8 @@ async function listAllTools(
         return { tools: all, pages, capped };
       }
     }
-    if (!batch.nextCursor || seenCursors.has(batch.nextCursor)) break;
+    if (!batch.nextCursor) return { tools: all, pages, capped };
+    if (seenCursors.has(batch.nextCursor)) throw new Error('MCP 工具清单返回了重复游标');
     seenCursors.add(batch.nextCursor);
     cursor = batch.nextCursor;
   }
@@ -193,7 +227,7 @@ export function formatMcpToolResult(
   onOverflow?: (redactedText: string) => string | null,
 ): { text: string; isError: boolean; truncated: boolean; originalChars: number; overflowId: string | null } {
   const { text: extracted, isError } = extractCallText(rawResult);
-  const redacted = secrets.length ? redactExact(extracted, secrets) : extracted;
+  const redacted = redactMcpSecrets(extracted, secrets);
   const originalChars = redacted.length;
   const truncated = originalChars > maxChars;
   let overflowId: string | null = null;
@@ -234,45 +268,65 @@ export function parseHttpMcpBody(
   expectedId?: number,
 ): JsonRpcResponse {
   const trimmed = rawText.trim();
-  if (!trimmed) return { result: {} };
-
   const looksLikeSse = /\btext\/event-stream\b/i.test(contentType)
     || /^(?:event:|data:|:)/m.test(trimmed);
 
   if (!looksLikeSse) {
     try {
-      return JSON.parse(trimmed) as JsonRpcResponse;
+      const json = matchResponse(JSON.parse(trimmed), expectedId);
+      if (json) return json;
     } catch {
       throw new Error('MCP HTTP 服务返回的内容不是有效的 JSON-RPC 响应');
     }
+    throw new Error('MCP HTTP 返回的响应与请求不匹配');
   }
 
-  const events = trimmed.split(/\r?\n\r?\n/);
-  const parsedList: JsonRpcResponse[] = [];
-  for (const block of events) {
-    const dataLines = block
-      .split(/\r?\n/)
-      .filter((line) => line.startsWith('data:'))
-      .map((line) => line.slice(5).trimStart());
-    if (!dataLines.length) continue;
-    const payload = dataLines.join('\n').trim();
-    if (!payload || payload === '[DONE]') continue;
-    try {
-      const obj = JSON.parse(payload) as JsonRpcResponse;
-      if (obj && typeof obj === 'object') parsedList.push(obj);
-    } catch {
-      // 忽略 SSE 心跳或非 JSON 注释块
+  const response = new McpEventStream(expectedId).push(rawText);
+  if (response) return response;
+  throw new Error('MCP HTTP SSE 响应中未找到匹配的 JSON-RPC 消息');
+}
+
+function matchResponse(raw: unknown, expectedId?: number): JsonRpcResponse | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const value = raw as JsonRpcResponse;
+  if (value.jsonrpc !== '2.0' || (expectedId !== undefined && value.id !== expectedId)) return undefined;
+  if (Object.hasOwn(value, 'result') === Object.hasOwn(value, 'error')) return undefined;
+  return value;
+}
+
+class McpEventStream {
+  private line = '';
+  private skipLf = false;
+  private data: string[] = [];
+
+  constructor(private expectedId?: number) {}
+
+  push(text: string): JsonRpcResponse | undefined {
+    let start = 0;
+    if (this.skipLf && text.length) {
+      if (text[0] === '\n') start = 1;
+      this.skipLf = false;
     }
+    const eol = /\r\n|\r|\n/g;
+    eol.lastIndex = start;
+    for (let match = eol.exec(text); match; match = eol.exec(text)) {
+      const line = this.line + text.slice(start, match.index);
+      this.line = '';
+      start = eol.lastIndex;
+      this.skipLf = match[0] === '\r' && start === text.length;
+      if (line.startsWith('data:')) this.data.push(line.slice(5).replace(/^ /, ''));
+      else if (!line && this.data.length) {
+        const payload = this.data.join('\n');
+        this.data = [];
+        try {
+          const response = matchResponse(JSON.parse(payload), this.expectedId);
+          if (response) return response;
+        } catch { /* 非 JSON 事件不影响后续响应 */ }
+      }
+    }
+    this.line += text.slice(start);
+    return undefined;
   }
-
-  if (!parsedList.length) {
-    throw new Error('MCP HTTP SSE 响应中未找到有效的 JSON-RPC 消息');
-  }
-  if (expectedId !== undefined) {
-    const matched = parsedList.find((m) => m.id === expectedId);
-    if (matched) return matched;
-  }
-  return parsedList.at(-1)!;
 }
 
 class HttpStatusError extends Error {
@@ -304,24 +358,42 @@ async function postHttpMcp(
   const body = JSON.stringify(payload);
   const reqFn = parsed.protocol === 'https:' ? httpsRequest : httpRequest;
   const headers: Record<string, string> = {
+    ...cfg.headers,
     'content-type': 'application/json',
     accept: 'application/json, text/event-stream',
     'content-length': String(Buffer.byteLength(body)),
-    ...cfg.headers,
+    'mcp-protocol-version': MCP_PROTOCOL_VERSION,
   };
   if (sessionHeader) headers['mcp-session-id'] = sessionHeader;
 
   return new Promise((resolve, reject) => {
+    const expectedId = typeof payload.id === 'number' ? payload.id : undefined;
     const req = reqFn(parsed, {
       method: 'POST',
+      agent: false,
       headers,
       lookup: pinnedLookup,
-      timeout: timeoutMs,
     }, (res) => {
-      if (res.statusCode && res.statusCode >= 300 && res.statusCode < 400) {
-        res.resume();
+      const statusCode = res.statusCode ?? 0;
+      const nextSession = typeof res.headers['mcp-session-id'] === 'string'
+        ? res.headers['mcp-session-id'] : sessionHeader ?? null;
+      res.on('error', reject);
+      if (statusCode >= 300 && statusCode < 400) {
+        res.destroy();
         return reject(new Error('MCP 远程服务返回了重定向，安全策略已拒绝跟随'));
       }
+      if (!statusCode || statusCode >= 400) {
+        res.destroy();
+        return reject(new HttpStatusError(statusCode, `MCP HTTP 服务返回错误状态（HTTP ${statusCode}）`));
+      }
+      if (isNotification) {
+        resolve({ json: { result: {} }, sessionId: nextSession, statusCode });
+        res.destroy();
+        return;
+      }
+      const ct = typeof res.headers['content-type'] === 'string' ? res.headers['content-type'] : '';
+      const stream = /\btext\/event-stream\b/i.test(ct) ? new McpEventStream(expectedId) : null;
+      const decoder = new StringDecoder('utf8');
       const chunks: Buffer[] = [];
       let bytes = 0;
       res.on('data', (chunk: Buffer) => {
@@ -330,26 +402,20 @@ async function postHttpMcp(
           res.destroy(new Error(`MCP HTTP 响应超过大小上限（${MCP_MAX_HTTP_BYTES} 字节）`));
           return;
         }
-        chunks.push(chunk);
+        if (!stream) {
+          chunks.push(chunk);
+          return;
+        }
+        const json = stream.push(decoder.write(chunk));
+        if (json) {
+          resolve({ json, sessionId: nextSession, statusCode });
+          res.destroy();
+        }
       });
-      res.on('error', reject);
       res.on('end', () => {
-        const statusCode = res.statusCode ?? 0;
-        const rawText = Buffer.concat(chunks).toString('utf8');
-        const nextSession = typeof res.headers['mcp-session-id'] === 'string'
-          ? res.headers['mcp-session-id']
-          : sessionHeader ?? null;
-        if (isNotification) {
-          // notifications/initialized 返回 200 / 202 / 204 均视为成功；部分简化服务未实现通知端点返回 400/404/405 也不阻断
-          return resolve({ json: { result: {} }, sessionId: nextSession, statusCode });
-        }
-        if (!statusCode || statusCode >= 400) {
-          return reject(new HttpStatusError(statusCode, `MCP HTTP 服务返回错误状态（HTTP ${statusCode}）`));
-        }
-        const ct = typeof res.headers['content-type'] === 'string' ? res.headers['content-type'] : '';
         try {
-          const expectedId = typeof payload.id === 'number' ? payload.id : undefined;
-          const json = parseHttpMcpBody(rawText, ct, expectedId);
+          const json = stream ? stream.push(decoder.end()) : parseHttpMcpBody(Buffer.concat(chunks).toString('utf8'), ct, expectedId);
+          if (!json) throw new Error('MCP HTTP SSE 响应中未找到匹配的 JSON-RPC 消息');
           resolve({ json, sessionId: nextSession, statusCode });
         } catch (err) {
           reject(err instanceof Error ? err : new Error(String(err)));
@@ -358,17 +424,18 @@ async function postHttpMcp(
     });
 
     const onAbort = () => req.destroy(new Error('MCP 调用已取消'));
+    const timer = setTimeout(() => req.destroy(new Error(`MCP HTTP 响应超过 ${Math.round(timeoutMs / 1000)} 秒超时`)), timeoutMs);
+    timer.unref();
+    req.on('error', reject);
+    req.on('close', () => {
+      clearTimeout(timer);
+      opts.signal?.removeEventListener('abort', onAbort);
+    });
     if (opts.signal?.aborted) {
       onAbort();
       return;
     }
     opts.signal?.addEventListener('abort', onAbort, { once: true });
-    req.on('timeout', () => req.destroy(new Error(`MCP HTTP 响应超过 ${Math.round(timeoutMs / 1000)} 秒超时`)));
-    req.on('error', (err) => {
-      opts.signal?.removeEventListener('abort', onAbort);
-      reject(err);
-    });
-    req.on('close', () => opts.signal?.removeEventListener('abort', onAbort));
     req.end(body);
   });
 }
@@ -380,10 +447,9 @@ async function initializeHttpMcp(cfg: McpRuntimeConfig, opts: McpClientOptions):
     method: 'initialize',
     params: { protocolVersion: MCP_PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: 'ai-console', version: '0.1.0' } },
   });
-  if (initRes.json.error) throw new Error(initRes.json.error.message || 'MCP HTTP 握手失败');
+  if (Object.hasOwn(initRes.json, 'error')) throw new Error('MCP HTTP 握手失败');
   // 遵循 MCP Streamable HTTP 规范发送 notifications/initialized
-  await postHttpMcp(cfg, opts, { jsonrpc: '2.0', method: 'notifications/initialized' }, initRes.sessionId, true).catch(() => {});
-  opts.httpSessions?.set(cfg, initRes.sessionId);
+  await postHttpMcp(cfg, opts, { jsonrpc: '2.0', method: 'notifications/initialized' }, initRes.sessionId, true);
   return initRes.sessionId;
 }
 
@@ -394,6 +460,7 @@ export async function probeMcpServer(
 ): Promise<{ steps: McpTestStep[]; tools: McpToolInfo[] }> {
   const steps: McpTestStep[] = [];
   const timeoutMs = opts.timeoutMs ?? MCP_DEFAULT_TIMEOUT_MS;
+  const secrets = [...Object.values(cfg.env), ...Object.values(cfg.headers)];
 
   if (cfg.transport === 'stdio') {
     if (!cfg.command) throw Errors.badRequest('MCP 服务缺少启动命令');
@@ -401,11 +468,9 @@ export async function probeMcpServer(
     const pool = opts.stdioPool ?? new StdioMcpPool({ processes: opts.processes });
     const spec = { id: cfg.id, name: cfg.name, command: cfg.command, args: cfg.args, env: cfg.env };
     try {
-      // 测试连接时若已有旧常驻实例，先温和回收再重新握手以验证最新配置
-      await pool.evict(cfg.id);
-      steps.push({ step: '启动服务', ok: true, detail: `已按白名单隔离环境无黑框启动：${cfg.command}` });
+      steps.push({ step: '启动服务', ok: true, detail: '已使用隔离环境连接到本机服务' });
       const { tools, pages, capped } = await listAllTools((cursor) =>
-        pool.rpc(spec, 'tools/list', cursor ? { cursor } : {}, { timeoutMs, signal: opts.signal }),
+        pool.rpc(spec, 'tools/list', cursor ? { cursor } : {}, { timeoutMs, signal: opts.signal }), secrets,
       );
       steps.push({ step: '协议握手', ok: true, detail: 'MCP initialize 与 initialized 握手成功（已加入常驻共享池）' });
       const extra = [
@@ -423,21 +488,18 @@ export async function probeMcpServer(
   }
 
   // HTTP 传输
-  steps.push({ step: '地址检查', ok: true, detail: `通过安全出站检查：${cfg.url}` });
-  const sessionId = await initializeHttpMcp(cfg, opts);
-  steps.push({ step: '协议握手', ok: true, detail: sessionId ? 'MCP HTTP 握手成功并建立会话复用' : 'MCP HTTP initialize 握手成功' });
+  steps.push({ step: '地址检查', ok: true, detail: '通过安全出站检查' });
 
   let reqSeq = 2;
   const { tools, pages, capped } = await listAllTools(async (cursor) => {
-    const listRes = await postHttpMcp(cfg, opts, {
+    return callHttpMcp(cfg, opts, {
       jsonrpc: '2.0',
       id: reqSeq++,
       method: 'tools/list',
       params: cursor ? { cursor } : {},
-    }, sessionId);
-    if (listRes.json.error) throw new Error(listRes.json.error.message || '读取工具列表失败');
-    return listRes.json.result;
-  });
+    });
+  }, secrets);
+  steps.push({ step: '协议握手', ok: true, detail: 'MCP HTTP 握手成功' });
   const extra = [
     pages > 1 ? `分页 ${pages} 页` : '',
     capped ? `达到单服务上限 ${MCP_MAX_TOOLS_PER_SERVER}` : '',
@@ -469,33 +531,28 @@ export async function invokeMcpTool(
     }
   }
 
-  // HTTP：优先复用已握手的 Mcp-Session-Id，若服务端返回 404 或会话失效则自动重握手一次
-  const cached = opts.httpSessions?.get(cfg);
-  let sessionId = cached ? cached.sessionId : await initializeHttpMcp(cfg, opts);
+  return callHttpMcp(cfg, opts, {
+    jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: toolName, arguments: args },
+  });
+}
 
-  const callOnce = async (sid: string | null) => {
-    const callRes = await postHttpMcp(cfg, opts, {
-      jsonrpc: '2.0',
-      id: 2,
-      method: 'tools/call',
-      params: { name: toolName, arguments: args },
-    }, sid);
-    if (callRes.sessionId && callRes.sessionId !== sid) {
-      opts.httpSessions?.set(cfg, callRes.sessionId);
-    }
-    if (callRes.json.error) throw new Error(callRes.json.error.message || 'MCP 工具调用失败');
+async function callHttpMcp(cfg: McpRuntimeConfig, opts: McpClientOptions, payload: Record<string, unknown>): Promise<unknown> {
+  const store = opts.httpSessions ?? new HttpMcpSessionStore();
+  const initialize = (signal: AbortSignal) => initializeHttpMcp(cfg, { ...opts, signal });
+  if (opts.signal?.aborted) throw new Error('MCP 调用已取消');
+  const session = await store.session(cfg, initialize);
+  const callOnce = async (entry: HttpSessionEntry) => {
+    const callRes = await postHttpMcp(cfg, opts, payload, entry.sessionId);
+    if (Object.hasOwn(callRes.json, 'error')) throw new Error('MCP 服务返回了工具调用错误');
     return callRes.json.result;
   };
 
   try {
-    return await callOnce(sessionId);
+    return await callOnce(session);
   } catch (err) {
-    // 只有使用了缓存会话且服务端提示 404/会话失效时，自动重握手重试一次
-    const isSessionExpired = err instanceof HttpStatusError && (err.statusCode === 404 || err.statusCode === 400);
-    if (cached && isSessionExpired && !opts.signal?.aborted) {
-      opts.httpSessions?.evict(cfg.id);
-      sessionId = await initializeHttpMcp(cfg, opts);
-      return await callOnce(sessionId);
+    // MCP 用带会话标识的 404 通知会话过期。普通参数错误不重试，避免重复执行。
+    if (session.sessionId && err instanceof HttpStatusError && err.statusCode === 404 && !opts.signal?.aborted) {
+      return callOnce(await store.session(cfg, initialize, session));
     }
     throw err;
   }

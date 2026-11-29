@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import type { McpServerSpec } from '@aic/adapters';
 import {
   CreateMcpServerBody, McpServerSummary, McpTestResult, McpToolInfo, PatchMcpServerBody, TaskMcpConnections,
-  type AgentKind, type IndependentModelToolDefinition, type McpSecretEntry,
+  type AgentKind, type IndependentModelToolDefinition, type McpBridgeRpcBody, type McpSecretEntry,
 } from '@aic/protocol';
 import type { Db } from '../db';
 import type { EventStore } from '../events';
@@ -69,7 +69,11 @@ export interface McpBridgeGrant {
   taskId: string;
   sessionId: string;
   agent: AgentKind;
+  promptSignal?: () => AbortSignal | undefined;
+  authorize?: McpToolAuthorization;
 }
+
+export type McpToolAuthorization = (server: string, tool: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<void>;
 
 export interface McpHubOptions {
   port: () => number;
@@ -88,8 +92,8 @@ export type ExposedMcpDispatchEntry =
 const tokenDigest = (token: string) => createHash('sha256').update(token).digest('hex');
 
 function serverSlug(name: string, id: string): string {
-  const ascii = name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 24);
-  const suffix = id.replace(/[^a-zA-Z0-9]/g, '').slice(-4).toLowerCase();
+  const ascii = name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 12);
+  const suffix = createHash('sha256').update(id).digest('hex').slice(0, 12);
   return ascii ? `${ascii}_${suffix}` : `srv_${suffix}`;
 }
 
@@ -100,6 +104,11 @@ function safeJson<T>(text: string | null, fallback: T): T {
 
 function endpointSignature(row: Pick<McpRow, 'transport' | 'command' | 'args_json' | 'url'>): string {
   return JSON.stringify([row.transport, row.command, row.args_json, row.url]);
+}
+
+function runtimeSignature(row: McpRow): string {
+  return JSON.stringify([endpointSignature(row), row.name, row.enabled, row.concurrency, row.agents_json,
+    row.env_refs_json, row.header_refs_json]);
 }
 
 export class McpHub {
@@ -113,6 +122,9 @@ export class McpHub {
   private httpSessions = new HttpMcpSessionStore();
   /** 任务级受控内存溢出分页回查存储（零磁盘路径） */
   private overflow = new McpOverflowStore();
+  private tests = new Map<string, symbol>();
+  private runtimeAborts = new Map<string, AbortController>();
+  private closed = false;
   /** 第 2.4 步：工作台统一技能库（供独立 Agent 与 ACP 桥接按需渐进式读取） */
   skills: SkillService | null = null;
 
@@ -141,6 +153,9 @@ export class McpHub {
 
   /** 工作台关闭或测试收尾时回收全部常驻 Stdio 进程并清空缓存。 */
   async close(): Promise<void> {
+    this.closed = true;
+    for (const abort of this.runtimeAborts.values()) abort.abort();
+    this.runtimeAborts.clear();
     this.bridgeGrants.clear();
     this.overflow.clearAll();
     this.httpSessions.clearAll();
@@ -156,14 +171,41 @@ export class McpHub {
   }
 
   private async evictRuntime(serverId: string): Promise<void> {
+    this.runtimeAborts.get(serverId)?.abort();
+    this.runtimeAborts.delete(serverId);
     this.httpSessions.evict(serverId);
     await this.stdioPool.evict(serverId);
+  }
+
+  private clientOptions(id: string, signal?: AbortSignal) {
+    let abort = this.runtimeAborts.get(id);
+    if (!abort) {
+      abort = new AbortController();
+      this.runtimeAborts.set(id, abort);
+    }
+    return {
+      processes: this.processes,
+      stdioPool: this.stdioPool,
+      httpSessions: this.httpSessions,
+      timeoutMs: this.opts.timeoutMs ?? MCP_DEFAULT_TIMEOUT_MS,
+      signal: signal ? AbortSignal.any([signal, abort.signal]) : abort.signal,
+      egress: {
+        blockedLocalPorts: this.opts.blockedLocalPorts,
+        allowFakeIpProxy: this.opts.allowFakeIpProxy?.() ?? false,
+      },
+    };
   }
 
   private getRow(id: string): McpRow {
     const row = this.db.get<McpRow>('SELECT * FROM mcp_servers WHERE id = ?', id);
     if (!row) throw Errors.notFound('找不到这个 MCP 服务');
     return row;
+  }
+
+  private sameRuntime(row: McpRow): boolean {
+    if (this.closed) return false;
+    const latest = this.db.get<McpRow>('SELECT * FROM mcp_servers WHERE id = ?', row.id);
+    return !!latest && runtimeSignature(latest) === runtimeSignature(row);
   }
 
   private toSecretEntries(refs: Record<string, string>): McpSecretEntry[] {
@@ -208,10 +250,15 @@ export class McpHub {
     });
   }
 
-  list(): McpServerSummary[] {
+  list(includeLocalConfig = true): McpServerSummary[] {
     return this.db
       .all<McpRow>('SELECT * FROM mcp_servers ORDER BY enabled DESC, created_at ASC')
-      .map((r) => this.toSummary(r));
+      .map((r) => {
+        const summary = this.toSummary(r);
+        if (includeLocalConfig) return summary;
+        return { ...summary, command: null, args: [], url: null,
+          envSecrets: [], headerSecrets: [], lastError: summary.lastError ? 'MCP 连接异常，请在本机查看' : null };
+      });
   }
 
   get(id: string): McpServerSummary {
@@ -252,9 +299,9 @@ export class McpHub {
       if (this.db.get('SELECT id FROM mcp_servers WHERE LOWER(name) = LOWER(?)', body.name)) {
         throw Errors.conflict(`已存在名为「${body.name}」的 MCP 服务`);
       }
-      const envRefs: Record<string, string> = {};
+      const envRefs: Record<string, string> = Object.create(null);
       for (const item of envPrepared) envRefs[item.key] = item.persist().id;
-      const headerRefs: Record<string, string> = {};
+      const headerRefs: Record<string, string> = Object.create(null);
       for (const item of headerPrepared) headerRefs[item.key] = item.persist().id;
 
       this.db.run(
@@ -285,21 +332,7 @@ export class McpHub {
 
   async patch(id: string, input: PatchMcpServerBody): Promise<McpServerSummary> {
     const body = PatchMcpServerBody.parse(input);
-    const current = this.getRow(id);
-    const nextName = body.name ?? current.name;
-    const nextTransport = body.transport ?? current.transport;
-    const nextCommand = body.command !== undefined ? body.command : (nextTransport === 'stdio' ? current.command : null);
-    const nextArgs = body.args !== undefined ? body.args : (nextTransport === 'stdio' ? safeJson<string[]>(current.args_json, []) : []);
-    const nextUrl = body.url !== undefined ? body.url : (nextTransport === 'http' ? current.url : null);
-
-    if (nextTransport === 'stdio') {
-      if (!nextCommand || !nextCommand.trim()) throw Errors.badRequest('本机命令（stdio）模式必须填写启动命令');
-      validateMcpCommandAndArgs(nextCommand, nextArgs);
-    } else {
-      if (!nextUrl || !nextUrl.trim()) throw Errors.badRequest('远程接口（HTTP）模式必须填写服务地址');
-      validateMcpUrl(nextUrl);
-    }
-
+    this.getRow(id);
     const envPrepared = await this.prepareSecrets(body.envValues, validateMcpEnvKey);
     const headerPrepared = await this.prepareSecrets(body.headerValues, validateMcpHeaderKey);
 
@@ -307,13 +340,25 @@ export class McpHub {
     let shouldEvict = false;
     this.db.tx(() => {
       const fresh = this.getRow(id);
+      const nextName = body.name ?? fresh.name;
+      const nextTransport = body.transport ?? fresh.transport;
+      const nextCommand = body.command !== undefined ? body.command : fresh.command;
+      const nextArgs = body.args ?? safeJson<string[]>(fresh.args_json, []);
+      const nextUrl = body.url !== undefined ? body.url : fresh.url;
+      if (nextTransport === 'stdio') {
+        if (!nextCommand) throw Errors.badRequest('本机命令（stdio）模式必须填写启动命令');
+        validateMcpCommandAndArgs(nextCommand, nextArgs);
+      } else {
+        if (!nextUrl) throw Errors.badRequest('远程接口（HTTP）模式必须填写服务地址');
+        validateMcpUrl(nextUrl);
+      }
       if (nextName.toLowerCase() !== fresh.name.toLowerCase()) {
         const dup = this.db.get('SELECT id FROM mcp_servers WHERE LOWER(name) = LOWER(?) AND id <> ?', nextName, id);
         if (dup) throw Errors.conflict(`已存在名为「${nextName}」的 MCP 服务`);
       }
 
-      const envRefs = safeJson<Record<string, string>>(fresh.env_refs_json, {});
-      const headerRefs = safeJson<Record<string, string>>(fresh.header_refs_json, {});
+      const envRefs: Record<string, string> = Object.assign(Object.create(null), safeJson(fresh.env_refs_json, {}));
+      const headerRefs: Record<string, string> = Object.assign(Object.create(null), safeJson(fresh.header_refs_json, {}));
       const obsoleteSecrets: string[] = [];
 
       for (const k of body.removeEnvKeys ?? []) {
@@ -340,11 +385,13 @@ export class McpHub {
         || headerPrepared.length > 0
         || (body.removeEnvKeys?.length ?? 0) > 0
         || (body.removeHeaderKeys?.length ?? 0) > 0;
-      shouldEvict = !enabled || endpointChanged || credentialsChanged;
+      shouldEvict = enabled !== !!fresh.enabled || endpointChanged || credentialsChanged ||
+        (body.concurrency !== undefined && body.concurrency !== fresh.concurrency) ||
+        (body.agents !== undefined && JSON.stringify([...new Set(body.agents)]) !== fresh.agents_json);
 
-      const nextStatus = !enabled ? 'disabled' : endpointChanged ? 'idle' : (fresh.status === 'disabled' ? 'idle' : fresh.status);
+      const nextStatus = !enabled ? 'disabled' : endpointChanged || credentialsChanged ? 'idle' : (fresh.status === 'disabled' ? 'idle' : fresh.status);
       // 修改了启动命令/参数/地址后必须同步清空旧的工具清单缓存，避免模型拿旧工具去调新服务
-      const nextToolsJson = endpointChanged ? '[]' : fresh.tools_json;
+      const nextToolsJson = endpointChanged || credentialsChanged ? '[]' : fresh.tools_json;
 
       this.db.run(
         `UPDATE mcp_servers
@@ -364,7 +411,7 @@ export class McpHub {
         JSON.stringify(body.agents !== undefined ? [...new Set(body.agents)] : safeJson<AgentKind[]>(fresh.agents_json, [])),
         enabled ? 1 : 0,
         nextStatus,
-        endpointChanged ? null : fresh.last_error,
+        endpointChanged || credentialsChanged ? null : fresh.last_error,
         nextToolsJson,
         ts,
         id,
@@ -409,7 +456,7 @@ export class McpHub {
       validateMcpHeaderKey(key);
       const val = await this.secrets.read(secId);
       if (val !== null) {
-        headers[key] = val;
+        headers[key.toLowerCase()] = val;
         secretValues.push(val);
       }
     }
@@ -447,7 +494,9 @@ export class McpHub {
 
   async test(id: string, signal?: AbortSignal): Promise<McpTestResult> {
     const row = this.getRow(id);
-    const startSig = endpointSignature(row);
+    const ticket = Symbol();
+    this.tests.set(id, ticket);
+    const current = () => this.tests.get(id) === ticket && this.sameRuntime(row);
     const started = Date.now();
     this.db.run(
       "UPDATE mcp_servers SET status = CASE WHEN enabled = 1 THEN 'starting' ELSE 'disabled' END, updated_at = ? WHERE id = ?",
@@ -456,40 +505,16 @@ export class McpHub {
     );
     try {
       const { cfg } = await this.resolveRuntimeConfig(row);
-      const { steps, tools } = await this.withConcurrency(row, () => probeMcpServer(cfg, {
-        processes: this.processes,
-        stdioPool: this.stdioPool,
-        httpSessions: this.httpSessions,
-        keepWarm: !!row.enabled,
-        timeoutMs: this.opts.timeoutMs ?? MCP_DEFAULT_TIMEOUT_MS,
-        signal,
-        egress: {
-          blockedLocalPorts: this.opts.blockedLocalPorts,
-          allowFakeIpProxy: this.opts.allowFakeIpProxy?.() ?? false,
-        },
-      }));
+      const { steps, tools } = await this.withConcurrency(row, () => {
+        if (!current() || signal?.aborted) throw Errors.invalidState('MCP 配置或测试状态已变化，请重新测试');
+        return probeMcpServer(cfg, this.clientOptions(row.id, signal));
+      });
 
       // 探测耗时较长，写回前重新读取最新行，避免覆盖测试期间并发发生的停用、改配置或删除操作
       const latest = this.db.get<McpRow>('SELECT * FROM mcp_servers WHERE id = ?', id);
-      if (!latest) {
-        await this.evictRuntime(id);
-        throw Errors.notFound('该 MCP 服务在测试过程中已被删除');
-      }
-      if (endpointSignature(latest) !== startSig) {
-        await this.evictRuntime(id);
-        const server = this.toSummary(latest);
-        return McpTestResult.parse({
-          server,
-          ok: true,
-          durationMs: Math.max(0, Date.now() - started),
-          steps: [...steps, { step: '状态核对', ok: true, detail: '测试期间配置已变更，未覆盖新配置状态，请重新测试' }],
-          tools: server.tools,
-          folded: server.toolsFolded,
-          error: null,
-        });
-      }
+      if (!latest) throw Errors.notFound('该 MCP 服务在测试过程中已被删除');
+      if (!current()) throw Errors.invalidState('MCP 配置或测试状态已变化，请重新测试');
 
-      if (!latest.enabled) await this.evictRuntime(id);
       const finished = now();
       this.db.run(
         `UPDATE mcp_servers
@@ -513,12 +538,9 @@ export class McpHub {
       });
     } catch (err) {
       const latest = this.db.get<McpRow>('SELECT * FROM mcp_servers WHERE id = ?', id);
-      if (!latest) {
-        await this.evictRuntime(id);
-        throw Errors.notFound('该 MCP 服务在测试过程中已被删除');
-      }
+      if (!latest) throw Errors.notFound('该 MCP 服务在测试过程中已被删除');
       const message = (err instanceof Error ? err.message : String(err)).slice(0, 500);
-      if (endpointSignature(latest) === startSig) {
+      if (current()) {
         const finished = now();
         this.db.run(
           `UPDATE mcp_servers
@@ -541,6 +563,9 @@ export class McpHub {
         folded: server.toolsFolded,
         error: message,
       });
+    } finally {
+      if (!row.enabled && current()) await this.evictRuntime(id);
+      if (this.tests.get(id) === ticket) this.tests.delete(id);
     }
   }
 
@@ -628,14 +653,14 @@ export class McpHub {
     }
 
     const totalTools = active.reduce((sum, item) => sum + item.tools.length, 0);
-    const totalSchemaBytes = active.reduce((sum, item) => sum + item.row.tools_json.length, 0);
+    const totalSchemaBytes = active.reduce((sum, item) => sum + Buffer.byteLength(item.row.tools_json), 0);
     const anySingleFolded = active.some((item) => item.tools.length > MCP_FOLD_THRESHOLD);
     const globalFolded = active.length > 0 && (anySingleFolded
       || totalTools > MCP_GLOBAL_FOLD_TOOL_THRESHOLD
       || totalSchemaBytes > MCP_GLOBAL_FOLD_SCHEMA_BYTES);
 
     if (active.length > 0 && globalFolded) {
-      const serverListDesc = active.map((a) => `${a.row.name}(${a.tools.length})`).join('、');
+      const serverListDesc = active.slice(0, 20).map((a) => `${a.row.name}(${a.tools.length})`).join('、');
       definitions.push(
         {
           name: MCP_TOOL_SEARCH,
@@ -685,8 +710,11 @@ export class McpHub {
       for (const { row, tools } of active) {
         const prefix = `mcp_${serverSlug(row.name, row.id)}__`;
         for (const t of tools) {
-          const safeTool = t.name.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
-          const exposedName = `${prefix}${safeTool}`;
+          const safeTool = t.name.replace(/[^a-zA-Z0-9_-]/g, '_');
+          const suffix = safeTool === t.name && safeTool.length <= 64 - prefix.length
+            ? safeTool
+            : `${safeTool.slice(0, 51 - prefix.length)}_${createHash('sha256').update(t.name).digest('hex').slice(0, 12)}`;
+          const exposedName = `${prefix}${suffix}`;
           const params = t.inputSchema && typeof t.inputSchema === 'object'
             ? { ...t.inputSchema, type: 'object' }
             : { type: 'object', properties: {} };
@@ -792,6 +820,7 @@ export class McpHub {
     exposedName: string,
     rawArgs: Record<string, unknown>,
     signal?: AbortSignal,
+    authorize?: McpToolAuthorization,
   ): Promise<{ text: string; isError: boolean; serverName: string; toolName: string; overflowId?: string | null }> {
     const { dispatch } = this.exposedToolsFor(taskId, agent);
     const entry = dispatch.get(exposedName);
@@ -934,21 +963,24 @@ export class McpHub {
       throw Errors.notFound(`当前任务未启用这个 MCP 工具：${exposedName}`);
     }
 
+    const validate = () => {
+      if (signal?.aborted || !this.sameRuntime(row) || !this.db.get('SELECT 1 FROM tasks WHERE id = ?', taskId) ||
+          !this.activeRowsWithTools(taskId, agent).some(({ row: activeRow, tools }) =>
+            activeRow.id === row.id && activeRow.tools_json === row.tools_json && tools.some((tool) => tool.name === targetTool))) {
+        throw Errors.invalidState('MCP 工具配置已变化或调用已取消，请重新选择工具');
+      }
+    };
+    await authorize?.(row.name, targetTool, callArgs, signal);
+    validate();
     const { cfg, secretValues } = await this.resolveRuntimeConfig(row);
     let rawResult: unknown;
     try {
-      rawResult = await this.withConcurrency(row, () => invokeMcpTool(cfg, targetTool, callArgs, {
-        processes: this.processes,
-        stdioPool: this.stdioPool,
-        httpSessions: this.httpSessions,
-        timeoutMs: this.opts.timeoutMs ?? MCP_DEFAULT_TIMEOUT_MS,
-        signal,
-        egress: {
-          blockedLocalPorts: this.opts.blockedLocalPorts,
-          allowFakeIpProxy: this.opts.allowFakeIpProxy?.() ?? false,
-        },
-      }));
+      rawResult = await this.withConcurrency(row, () => {
+        validate();
+        return invokeMcpTool(cfg, targetTool, callArgs, this.clientOptions(row.id, signal));
+      });
     } catch (err) {
+      validate();
       const message = (err instanceof Error ? err.message : String(err)).slice(0, 500);
       this.db.run(
         `UPDATE mcp_servers
@@ -962,6 +994,7 @@ export class McpHub {
       throw err;
     }
 
+    validate();
     const ts = now();
     this.db.run(
       `UPDATE mcp_servers
@@ -1034,7 +1067,7 @@ export class McpHub {
 
   async handleBridgeRpc(
     grant: McpBridgeGrant,
-    body: { method?: unknown; name?: unknown; arguments?: unknown },
+    body: McpBridgeRpcBody,
     signal?: AbortSignal,
   ): Promise<unknown> {
     if (body.method === 'tools/list') {
@@ -1047,18 +1080,16 @@ export class McpHub {
         })),
       };
     }
-    if (body.method === 'tools/call') {
-      const activeSession = this.db.get<{ status: string }>('SELECT status FROM sessions WHERE id = ? AND task_id = ?', grant.sessionId, grant.taskId);
-      if (!activeSession || activeSession.status !== 'active') {
-        throw Errors.unauthorized('MCP 桥接会话尚未就绪或已结束');
-      }
-      if (typeof body.name !== 'string' || !body.name) throw Errors.badRequest('缺少工具名称');
-      const args = body.arguments && typeof body.arguments === 'object' && !Array.isArray(body.arguments)
-        ? (body.arguments as Record<string, unknown>)
-        : {};
-      const res = await this.executeExposedTool(grant.taskId, grant.agent, body.name, args, signal);
-      return { isError: res.isError, content: [{ type: 'text', text: res.text }] };
+    const activeSession = this.db.get<{ status: string }>('SELECT status FROM sessions WHERE id = ? AND task_id = ?', grant.sessionId, grant.taskId);
+    if (!activeSession || activeSession.status !== 'active') {
+      throw Errors.unauthorized('MCP 桥接会话尚未就绪或已结束');
     }
-    throw Errors.badRequest('不支持的 MCP Hub 内部请求');
+    const promptSignal = grant.promptSignal?.();
+    if (!promptSignal || promptSignal.aborted || !grant.authorize) {
+      throw Errors.unauthorized('MCP 桥接只允许在当前回合调用工具');
+    }
+    const res = await this.executeExposedTool(grant.taskId, grant.agent, body.name, body.arguments,
+      signal ? AbortSignal.any([signal, promptSignal]) : promptSignal, grant.authorize);
+    return { isError: res.isError, content: [{ type: 'text', text: res.text }] };
   }
 }

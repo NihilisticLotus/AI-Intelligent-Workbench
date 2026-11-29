@@ -25,13 +25,14 @@
 | [research/deepseek-harness.md](research/deepseek-harness.md) | 2026-11-08 | DeepSeek Harness 固定源码：服务与循环、工具 schema、失败尝试、上下文与能力声明；对照现有宿主及后续采用门槛 |
 | [research/openmausbot-openmanus.md](research/openmausbot-openmanus.md) | 2026-11-26 | OpenMausBot 与 OpenManus 固定版本只读调研：9 维能力与安全核查、对照矩阵、取舍、Apache-2.0 借用边界及网络安全前置条件 |
 | [research/hermes-agent.md](research/hermes-agent.md) | 2026-11-29 | NousResearch/hermes-agent 只读调研与双轨集成规划：有界双层记忆与冻结快照、跨会话 SQLite FTS5 回查、双触发受控技能自进化闭环及可选 `hermes acp` 适配器边界 |
+| [research/reme.md](research/reme.md) | 2026-11-29 | AgentScope ReMe（Remember Me, Refine Me）只读调研与融合规划：`[[双链]]` 1 跳联想与可读镜像、四分类记忆（含踩坑与工具备忘）、压缩/交接前记忆抢救、效用瘦身及 2.7 每日复盘模板 |
 
 ## 计划
 
 | 文档 | 说明 |
 |---|---|
 | [plans/phase-1.md](plans/phase-1.md) | 第一阶段：本机浏览器版，8 步（1.1～1.8 含 1.7 手机真机验收已全部完成收口）；第 2 节是接口规则 |
-| [plans/phase-2.md](plans/phase-2.md) | 第二阶段：2.1～2.4 已完成；2026-11-29 融合 Hermes Agent 调研修订 2.5（常驻岗位、有界双层记忆与冻结快照、跨会话 FTS5、受控技能自进化与团队模板，含第 8 节蓝图）、2.6～2.9 |
+| [plans/phase-2.md](plans/phase-2.md) | 第二阶段：2.1～2.4 已完成并通过独立复审；2026-11-29 融合 Hermes Agent 与 AgentScope ReMe 调研修订 2.5（常驻岗位、四分类有界记忆与冻结快照、`[[双链]]` 1 跳 FTS5、压缩前抢救与效用瘦身、受控技能自进化与团队模板，含第 8 节蓝图）、2.6～2.9 |
 
 ## 过程记录
 

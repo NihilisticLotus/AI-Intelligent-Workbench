@@ -20,7 +20,7 @@ import { useNow, useDismiss } from './hooks';
 import { requestFocusApproval, switcherRequestStore, type SwitcherSection } from './focus';
 import { TaskError } from './Chat';
 import { AnnotationChip, clearAnnotations, draftAnnotations, onAnnotationsChanged, restoreAnnotations, useAnnotations } from './Annotations';
-import { clearDraft, keepDraftEdits, loadDraft, localDraft, pendingDraftEdits, saveDraft } from '../state/drafts';
+import { clearDraft, flushNow, keepDraftEdits, loadDraft, localDraft, pendingDraftEdits, saveDraft } from '../state/drafts';
 import { composeWithAnnotations } from '../lib/annotations';
 import { openIndependentConfig } from './independent-task-panel';
 import { selectTarget, useTarget, setHandoffSending, useHandoffSending } from '../state/handoff';
@@ -87,8 +87,9 @@ export function Composer({ task, pending, config, blocking, sendRoom, roomBlocke
     });
     return () => { alive = false; off(); };
   }, [task.id, draftAttempt]);
+  const handoffSending=useHandoffSending(task.id);
   useEffect(() => {
-    if (draftReady) saveDraft(task.id, { text, annotations: draftAnnotations(task.id), attachments: attachments.ids });
+    if (draftReady && ready.current) saveDraft(task.id, { text, annotations: draftAnnotations(task.id), attachments: attachments.ids });
     else if (!ready.current && (attachments.ids.length || editedAttachments.current)) {
       editedAttachments.current = true;
       keepDraftEdits(task.id, { attachments: attachments.ids });
@@ -98,17 +99,19 @@ export function Composer({ task, pending, config, blocking, sendRoom, roomBlocke
   useEffect(()=>{
     const adopt=(event:Event)=>{
       const e=event as CustomEvent<{id:string;text:string}>;
-      if (e.detail.id!==task.id || !draftReady || sending || ta.current?.disabled) return;
+      if (e.detail.id!==task.id || !draftReady || !ready.current || sending || handoffSending || ta.current?.disabled) return;
       const next=[text,e.detail.text].filter(Boolean).join('\n\n');
       if (next.length>100000) return;
-      setText(next);e.preventDefault();
+      setText(next);
+      saveDraft(task.id, { text: next, annotations: draftAnnotations(task.id), attachments: attachmentIds.current });
+      void flushNow(task.id);
+      e.preventDefault();
     };
     window.addEventListener('aic-adopt-side',adopt);return()=>window.removeEventListener('aic-adopt-side',adopt);
-  },[task.id,draftReady,sending,text]);
+  },[task.id,draftReady,sending,handoffSending,text]);
 
   const working = busyStatuses.has(task.status);
   const finished=['merged','discarded'].includes(task.status);
-  const handoffSending=useHandoffSending(task.id);
   const canSend = !roomBlocked && !handoffSending && !finished && online && draftReady && (!working || !!target) && !sending && (text.trim().length > 0 || annos.length > 0 || attachments.ids.length>0) && !attachments.uploading && !attachments.failed;
 
   const send = async (force = false) => {

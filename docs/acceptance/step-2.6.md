@@ -83,3 +83,19 @@ node node_modules/tsx/dist/cli.mjs scripts/dev/verify-room.mts
 本次复审通过，问题与修复见 [ISSUE-0192](../issues/ISSUE-0192-room-review-and-side-chat.md)。
 
 复审范围为 `2f7463a..81292da`，代码、定向用例和本次浏览器截图对应[修复提交 81292da](https://github.com/NihilisticLotus/AI-Intelligent-Workbench/commit/81292daf7ac46ba933df1e32608db07ab619787c)。
+
+## 2026-11-30 接手独立复审（基线 `8b8b25c`）
+
+按制作人要求沿网页入口 → Gateway → 任务执行器 → 存储独立复审 `b8145c6..8b8b25c`（重点 `db569a6..8b8b25c` 及第 2.6 步对第 2.5 步岗位、权限、技能的复用），发现并修复 5 类问题（详见 [ISSUE-0193](../issues/ISSUE-0193-room-parallel-and-sidechat-isolation.md)）：
+
+1. **并行拆单去重与六次上限时序不一致**：`rooms.ts` 并行 `.map()` 遇到重复项或第 7 项会立即触发 `stop()` 中止前序尚未发言的合法子任务；修复为批次预去重并截齐至剩余 6 次额度，待合法子任务并行完成后再按序计入重复无进展或上限暂停，与串行语义一致。
+2. **请示丢失分析正文**：子岗位同时返回 `summary` 与 `question` 时，现同时保留分析结论与具体请示问题。
+3. **讨论室切换串稿与点名残留**：为 `<RoomView>` 与其内部 `<Composer>` 补充 `key`，`Composer` 草稿写入增加 `ready.current` 防线，避免讨论室间切换覆盖草稿或残留旧室成员。
+4. **侧聊回答期切换任务/后台报错失态与采纳防抖风险**：将按 `taskId` 隔离的侧聊状态与在途请求提升到模块级 store，`aic-adopt-side` 拦截 `handoffSending` 并在采纳后立即 `flushNow`。
+5. **讨论室主任务绕过与极端截断边界**：空闲讨论室根任务禁止直接走 `prompt`；加固 `clipBytes` 对极小字节预算的切片边界与 `material()` 的 `budget > 0` 保护。
+
+### 回归对照与全量门禁
+
+- 在 `8b8b25c` 原码运行新增 `packages/gateway/test/rooms-review-regression.test.ts`（6 项）：**5 项失败、1 项通过**（复现并行去重 0 子任务、并行 7 项 0 子任务、丢 `summary`、根任务绕过 `prompt`、`clipBytes` 超预算）。
+- 修复后运行 `npm test -w @aic/gateway -- rooms.test.ts rooms-review-regression.test.ts`（24 项）及 `apps/web/src/room-sidechat-review.test.tsx`（1 项）全部通过。
+- 全仓门禁：`npm run typecheck`、`npm run build`（470 modules）退出码 0；`npm test` 合计 **1,369 项通过、5 项真实 Agent 冒烟跳过、0 项失败**。

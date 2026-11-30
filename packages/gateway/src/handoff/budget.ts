@@ -18,10 +18,16 @@ export function handoffLevel(tokens: number, window: number, hasSummary: boolean
 
 /** 按完整 UTF-8 字符保留首尾，截断标志也计入字节上限。 */
 export function clipBytes(value: string, maxBytes: number): string {
+  if (maxBytes <= 0) return '';
   const bytes = Buffer.from(value);
   if (bytes.length <= maxBytes) return value;
   const marker = '\n…（已截断）\n';
   const keep = Math.floor((maxBytes - Buffer.byteLength(marker)) / 2);
+  if (keep <= 0) {
+    let end = maxBytes;
+    while (end > 0 && (bytes[end]! & 0xc0) === 0x80) end--;
+    return bytes.toString('utf8', 0, end);
+  }
   let first = keep, last = bytes.length - keep;
   while ((bytes[first]! & 0xc0) === 0x80) first--;
   while ((bytes[last]! & 0xc0) === 0x80) last++;

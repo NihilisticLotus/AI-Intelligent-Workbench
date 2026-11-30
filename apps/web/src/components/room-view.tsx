@@ -69,7 +69,7 @@ export function RoomView(props:ComponentProps<typeof Composer>) {
     {mode==='mention'&&<label>点名 <select value={target||room?.leadId||''} onChange={e=>setTarget(e.target.value)}>{room?.members.map(m=><option value={m.id} key={m.id}>@{m.name}</option>)}</select></label>}
     {mode==='lead'&&<label><input type="checkbox" checked={split} onChange={e=>setSplit(e.target.checked)}/> 主理人拆单</label>}
     {running&&<button className="btn" disabled={remote} onClick={()=>void api.request('POST',path+'/stop').then(()=>reload(n=>n+1)).catch(e=>setError(formatApiError(e)))}>停止讨论</button>}
-  </div><Composer {...props} roomBlocked={!room||running||remote} sendRoom={async text=>{
+  </div><Composer key={id} {...props} roomBlocked={!room||running||remote} sendRoom={async text=>{
     const r=await api.request('POST',path,{parse:Room,body:{text,mode,split:mode==='lead'&&split,...(mode==='mention'?{targetId:target||room?.leadId}:{})}});
     setRoom(r);reload(n=>n+1);
   }}/></>;

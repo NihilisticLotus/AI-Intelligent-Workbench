@@ -1357,7 +1357,8 @@ export class TaskService {
   }
 
   async prompt(taskId: string, text: string, attachmentIds: string[] = [], target?:HandoffTarget, options:HandoffSendOptions={},reverseOf?:string,restore?:{checkpoint:string;revision:string}, triggerSource: TaskSource = 'manual', roomTurn = false): Promise<{ taskId: string; messageId: string;pendingHandoffId?:string }> {
-    if (!roomTurn && this.roomManaged(taskId) && (target || this.roomLifecycle?.busy(taskId))) throw Errors.invalidState('请在讨论室内发送本轮消息，岗位路由由讨论室管理');
+    const isRoomRoot = !!this.db.get('SELECT 1 FROM rooms WHERE task_id=?', taskId);
+    if (!roomTurn && (isRoomRoot || (this.roomManaged(taskId) && (target || this.roomLifecycle?.busy(taskId))))) throw Errors.invalidState('请在讨论室内发送本轮消息，岗位路由由讨论室管理');
     const row = this.getRow(taskId);
     if (FINAL.includes(this.get(taskId).status)) throw Errors.invalidState('任务已经结束，不能继续发送消息');
     if(this.workspaces?.operation(taskId)?.state==='pending')throw Errors.invalidState('上次项目操作尚未确认完成，暂不能继续任务。');

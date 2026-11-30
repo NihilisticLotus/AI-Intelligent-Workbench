@@ -59,6 +59,7 @@
 | [ISSUE-0148](issues/ISSUE-0148-lan-port-test-exclusion.md) | Windows 回环顺延测试的相邻端口夹具 |
 | [ISSUE-0149](issues/ISSUE-0149-lan-phone-acceptance.md) · [ISSUE-0179](issues/ISSUE-0179-lan-uac-preflight.md) | 手机真机验收（2026-11-29 已通过关闭）与 Windows UAC 现场条件 |
 | [ISSUE-0192](issues/ISSUE-0192-room-review-and-side-chat.md) | 会审提前中止、汇总缺失、停止确认时序及侧聊重开 |
+| [ISSUE-0193](issues/ISSUE-0193-room-parallel-and-sidechat-isolation.md) | 并行拆单去重超限抢杀、请示丢结论、讨论室串稿与侧聊切任务失态 |
 | [ISSUE-0191](issues/ISSUE-0191-role-memory-and-team-review.md) | 岗位并发派发、记忆恢复、技能文件回滚与团队导入复审 |
 | [ISSUE-0189](issues/ISSUE-0189-lan-rejection-mobile-notice.md) · [ISSUE-0190](issues/ISSUE-0190-workspace-prep-error-classification.md) | 手机真机验收现场发现的远程拒绝主文案/就近红框提示与工作副本报错分类修复（已关闭） |
 | [ISSUE-0180](issues/ISSUE-0180-hello-worktree-feature-flag.md) | `/api/v1/hello` 的 `Worktrees`/`RealAgents`/`FsBrowse` 功能开关动态对齐（已于 2026-11-26 审查修复关闭） |

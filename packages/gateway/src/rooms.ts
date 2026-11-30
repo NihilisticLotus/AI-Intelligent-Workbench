@@ -120,13 +120,17 @@ class RoomRound {
     const clean=await this.s.longMemory.historyCleaner(taskId);
     const files=await Promise.all([...paths].slice(0,100).map(path=>clean(path)));
     for (const order of reply.delegates) order.prompt=await clean(order.prompt);
-    const result=await clean(reply.question ?? reply.summary ?? '');
+    const summaryText=reply.summary ? await clean(reply.summary) : '';
+    const questionText=reply.question ? await clean(reply.question) : '';
+    const result=questionText && summaryText && questionText!==summaryText
+      ? `${summaryText}\n\n请示：${questionText}`
+      : (questionText || summaryText);
     this.check();
-    this.posts.push({taskId,roleId,text:result,kind:reply.question?'question':stage==='汇总'?'summary':'reply',files});
+    this.posts.push({taskId,roleId,text:result,kind:questionText?'question':stage==='汇总'?'summary':'reply',files});
     this.s.db.run('UPDATE room_rounds SET posts=? WHERE id=?',JSON.stringify(this.posts),this.id);
-    if (reply.question) {
+    if (questionText) {
       this.s.tasks.roomStatus(taskId,'paused');
-      throw Errors.invalidState('岗位需要制作人决定：'+result);
+      throw Errors.invalidState('岗位需要制作人决定：'+questionText);
     }
     // 固定名单会审与最终汇总有明确终点；只有自动拆出的工作计入无进展熔断。
     if (stage==='讨论' && mayDelegate) {
@@ -172,8 +176,25 @@ class RoomRound {
   private async dispatch(parentId:string,path:string[],reply:RoomReply) {
     const run=(o:Order)=>this.delegate(parentId,path,o,true);
     if (!reply.parallel) { for (const o of reply.delegates) await run(o); return; }
-    const results=await Promise.allSettled(reply.delegates.map(o=>run(o).catch(err=>{this.stop('paused',err instanceof Error?err.message:'委派失败');throw err;})));
-    const failure=results.find(r=>r.status==='rejected'); if (failure?.status==='rejected') throw failure.reason;
+    // 并行拆单前先按与串行一致的规则去重与切齐 6 次上限，避免批次内重复或超限项抢先中断首个合法子任务。
+    const seenInBatch=new Set<string>();
+    const unique:Order[]=[];
+    let duplicates=0;
+    for (const order of reply.delegates) {
+      const key=order.roleId+'\n'+normalize(order.prompt);
+      if (this.requests.has(key) || seenInBatch.has(key)) { duplicates++; continue; }
+      seenInBatch.add(key);
+      unique.push(order);
+    }
+    const roomLeft=Math.max(0,6-this.requests.size);
+    const toRun=unique.slice(0,roomLeft);
+    const overflowed=unique.length>roomLeft;
+    if (toRun.length) {
+      const results=await Promise.allSettled(toRun.map(o=>run(o).catch(err=>{this.stop('paused',err instanceof Error?err.message:'委派失败');throw err;})));
+      const failure=results.find(r=>r.status==='rejected'); if (failure?.status==='rejected') throw failure.reason;
+    }
+    for (let i=0;i<duplicates;i++) this.progress(false);
+    if (overflowed) throw Errors.invalidState('本轮已达到六次委派上限，请制作人确认下一步');
   }
   private material(topic:string,parentId=this.room.taskId) {
     let posts=this.posts;
@@ -183,15 +204,16 @@ class RoomRound {
       posts=posts.filter(post=>scope.has(post.taskId));
     }
     // 给每次发言留出份额；裁剪字段后再编码，末位岗位和 JSON 边界都能保留。
-    const share=Math.floor(48000/Math.max(1,posts.length))-2;
+    const share=Math.max(64,Math.floor(48000/Math.max(1,posts.length))-2);
     const notes=posts.map(post=>{
       const note={岗位:post.roleId,结论:post.text,文件:post.files};
-      for (let budget=Math.floor(share/2);JSON.stringify(note).length>share;budget=Math.floor(budget/2)) {
+      for (let budget=Math.floor(share/2);budget>0&&JSON.stringify(note).length>share;budget=Math.floor(budget/2)) {
         note.结论=clipBytes(post.text,budget);
         let used=0;
         note.文件=post.files.filter(file=>{used+=JSON.stringify(file).length+1;return used<=budget;});
         if(note.文件.length<post.files.length)note.文件.push('…（其余文件已省略）');
       }
+      if (JSON.stringify(note).length>share) { note.文件=[]; note.结论=clipBytes(post.text,Math.max(0,share-48)); }
       return note;
     });
     return topic+'\n岗位发言与文件改动（引用）\n'+JSON.stringify(notes);

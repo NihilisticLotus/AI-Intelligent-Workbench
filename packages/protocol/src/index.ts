@@ -28,6 +28,8 @@ export const Ts = z.number().int().nonnegative();
 export const AgentKind = z.enum(['fake', 'claude', 'codex', 'codebuddy', 'zcode', 'workbuddy', 'antigravity', 'independent']);
 export type AgentKind = z.infer<typeof AgentKind>;
 
+export * from './rooms';
+
 export const PermissionLevel = z.enum(['readonly', 'ask', 'workspace', 'full']);
 export type PermissionLevel = z.infer<typeof PermissionLevel>;
 
@@ -163,7 +165,7 @@ export const TaskActivity = z.object({ startedAt: Ts, action: z.string().max(500
 export type TaskActivity = z.infer<typeof TaskActivity>;
 
 export const Task = z.object({
-  roleId: Id.nullable().optional(),
+  roleId: Id.nullable().optional(), roomId: Id.optional(),
   id: Id, projectId: Id, groupId: Id.nullable(), title: z.string(), prompt: z.string(),
   status: TaskStatus, permission: PermissionLevel,
   permissionLevels: z.array(PermissionLevel).optional(),
@@ -602,7 +604,7 @@ export const FeatureKey = {
   RoleLearning: 'roles.learning',
   TaskMemory: 'context.task_memory',
   Lan: 'access.lan',                 // 1.5 起
-  SideChat: 'chat.side',             // 侧边聊天（design.md 第 26 节，后续阶段）；网页据此决定是否显示“在侧边聊天中提问”
+  SideChat: 'chat.side',             // 第 2.6 步侧聊抽屉与选中文字入口
   // 后续阶段的页面入口（侧栏按这些开关显示）；1.1 全部未开启
   PageAssets: 'pages.assets',
   PageGenerate: 'pages.generate',

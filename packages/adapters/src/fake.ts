@@ -125,6 +125,21 @@ class FakeConnection implements AgentConnection {
   }
 
   private async run(text: string, signal: AbortSignal) {
+    if (text.startsWith('侧聊演示 {')) {
+      const input=JSON.parse(text.slice('侧聊演示 '.length)) as {question:string;quote:string};
+      await this.say('关于“'+String(input.question).slice(0,100)+'”，可先核对引用中的验收条件：'+String(input.quote).slice(0,200),signal);
+      return;
+    }
+    const roomInput=text.includes('<<<AIC-SOURCE:delegated>>>') && text.match(/^协作输入 (\{[^\n]+\})$/m);
+    if (roomInput) {
+      const input=JSON.parse(roomInput[1]!) as {stage:string;roleId:string;topic:string;members:{id:string;name:string}[]};
+      const member=input.members.find(m=>m.id===input.roleId);
+      const topic=input.topic.split('\n')[0]!.slice(0,80);
+      const delegates=input.stage==='拆单'?input.members.filter(m=>m.id!==input.roleId).map(m=>({roleId:m.id,prompt:m.name+'评审：'+topic})):[];
+      const summary=input.stage==='汇总'?'会审结论：已核对各岗位意见及改动清单，请制作人验收。':input.stage==='拆单'?'已按岗位职责拆分评审任务。':(member?.name??'岗位')+'意见：建议围绕“'+topic+'”先确认验收条件。';
+      await this.say(JSON.stringify({summary,delegates,parallel:true}),signal);
+      return;
+    }
     const brief = text.length > 24 ? `${text.slice(0, 24)}……` : text;
     // 1. 思考：强度越高想得越多
     const thoughts = [

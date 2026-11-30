@@ -42,5 +42,20 @@ export function inheritRole(body: z.infer<typeof CreateTaskBody>, role: Role) {
 /** 任务保存派发时的绑定集合，后续新增工具或删除岗位都不能意外扩大授权。 */
 export function roleBindings(db: Db, taskId: string, kind: 'skillIds'|'serverIds'): Set<string> | null {
   const row = db.get<{role_config:string|null}>('SELECT role_config FROM tasks WHERE id=?',taskId);
-  return row?.role_config ? new Set(Role.parse(JSON.parse(row.role_config))[kind]) : null;
+  if (!row?.role_config) return null;
+  const bound=new Set(Role.parse(JSON.parse(row.role_config))[kind]);
+  if (!bound.size) return bound;
+  const tools=kind==='serverIds';
+  // 快照限定初始授权；运行期间祖先临时停用或失去挂载资格也要立即生效。
+  const withheld=db.all<{id:string}>(`WITH RECURSIVE ancestors(id) AS (
+    SELECT parent_id FROM task_links WHERE task_id=?
+    UNION SELECT l.parent_id FROM task_links l JOIN ancestors a ON l.task_id=a.id
+  ) SELECT DISTINCT resource.id FROM ancestors a JOIN tasks parent ON parent.id=a.id
+    CROSS JOIN ${tools?'mcp_servers':'skills'} resource
+    LEFT JOIN ${tools?'task_mcp_overrides':'task_skill_overrides'} o
+      ON o.task_id=a.id AND o.${tools?'server_id':'skill_id'}=resource.id
+    WHERE o.disabled=1 OR (json_array_length(resource.agents_json)>0 AND NOT EXISTS
+      (SELECT 1 FROM json_each(resource.agents_json) WHERE value=parent.agent))`,taskId);
+  for (const resource of withheld) bound.delete(resource.id);
+  return bound;
 }

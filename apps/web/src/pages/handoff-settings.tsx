@@ -44,7 +44,7 @@ export function HandoffSettingsSection({ initialSettings }: { initialSettings?: 
         <option value="">不使用（只用确定性内容）</option>
         {settings.summaryModel&&!models.some(m=>m.id===settings.summaryModel?.modelId)?<option value={settings.summaryModel.modelId}>原模型已停用或不可用</option>:null}
         {models.map(m=><option value={m.id} key={m.id}>{m.name}</option>)}</select></div>
-      {settings.summaryModel||settings.summaryBudget?<><p className="hint">摘要和探针共用以下额度，所有任务累计。任务本身的执行额度单独计算。</p>
+      {settings.summaryModel||settings.summaryBudget?<><p className="hint">交接摘要、探针和侧边聊天共用以下额度，所有任务累计。任务本身的执行额度单独计算。</p>
         <div className="set-row"><label className="lbl" htmlFor="summary-count">累计请求上限</label><input id="summary-count" type="number" min={Math.max(1,usage?.count??0)} max={1e9} step="1" required value={count} onChange={e=>setCount(e.target.value)}/></div>
         <div className="set-row"><label><input type="checkbox" checked={money} disabled={!!usage?.count} onChange={e=>setMoney(e.target.checked)}/> 同时限制预留金额</label></div>
         {money?<><div className="set-row"><label htmlFor="summary-currency">币种</label><input id="summary-currency" value={currency} pattern="[A-Z]{3}" required disabled={!!usage?.count} onChange={e=>setCurrency(e.target.value.toUpperCase())}/></div>

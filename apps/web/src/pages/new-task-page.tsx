@@ -1,3 +1,4 @@
+import { CreateRoomButton } from '../components/room-view';
 import { RoleRosterButton } from '../components/role-roster';
 import { FeatureKey } from '@aic/protocol';
 // 新任务起始页：沿用任务 API、附件和选择器，所有真实调用都由明确的派发触发。
@@ -100,7 +101,7 @@ export function NewTaskPage({ preset = {} }: { preset?: NewTaskPreset }) {
   return <main className="main nt-page">
     <header className="nt-top"><button type="button" className="btn ghost" disabled={busy} onClick={returnFromNewTask}><Icon name="undo" />返回</button><span className="muted">新建任务</span></header>
     <div className="nt-center">
-      {learning&&<RoleRosterButton/>}
+      {learning&&<RoleRosterButton/>}{learning&&<CreateRoomButton projectId={projectId}/>}
       <h1 className="nt-hello">{greeting(new Date().getHours())}<span>今天让 Agent 做什么？</span></h1>
       {!projects.length ? <div className="empty"><h2>先添加一个项目</h2><p>任务要在某个项目文件夹里进行。</p><button type="button" className="btn primary" onClick={() => openAddProject(setProjectId)}>添加项目</button></div> : <>
         {error ? <ErrorNotice error={error} /> : null}

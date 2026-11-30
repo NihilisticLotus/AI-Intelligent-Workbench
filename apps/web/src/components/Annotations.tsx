@@ -8,6 +8,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { FeatureKey } from '@aic/protocol';
 import { useApp } from '../state/app';
 import { createStore, useStore } from '../state/store';
+import { openSideChat } from './side-chat';
 import { clipSelection, locate, offsetIn, type AnnotationData } from '../lib/annotations';
 import type { DraftAnnotation } from '@aic/protocol';
 import { newOpId } from '../lib/ids';
@@ -215,7 +216,7 @@ function SelectionMenu({ container, taskId }: { container: React.RefObject<HTMLD
     <div className="sel-menu" role="toolbar" aria-label="选中内容的操作" style={{ left: sel.x, top: sel.y }}
       onMouseDown={(e) => e.preventDefault()}>
       <button type="button" onClick={add}>添加到对话</button>
-      {sideChat ? <button type="button" disabled title="侧边聊天在后续阶段提供">在侧边聊天中提问</button> : null}
+      {sideChat ? <button type="button" onClick={()=>{openSideChat(taskId,sel.text);setSel(null);}}>在侧边聊天中提问</button> : null}
     </div>
   );
 }

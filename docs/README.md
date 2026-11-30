@@ -32,13 +32,14 @@
 | 文档 | 说明 |
 |---|---|
 | [plans/phase-1.md](plans/phase-1.md) | 第一阶段：本机浏览器版，8 步（1.1～1.8 含 1.7 手机真机验收已全部完成收口）；第 2 节是接口规则 |
-| [plans/phase-2.md](plans/phase-2.md) | 第二阶段：2.1～2.4 已完成并通过独立复审。2.5 轨道 A 已完成离线、浏览器验收与独立复审，涵盖常驻岗位、四分类长期记忆、技能提案和团队模板。第 8 节保留 Hermes Agent 与 AgentScope ReMe 调研蓝图。 |
+| [plans/phase-2.md](plans/phase-2.md) | 第二阶段：2.1～2.4 已完成并通过独立复审。2.5 轨道 A 已完成离线、浏览器验收与独立复审，涵盖常驻岗位、四分类长期记忆、技能提案和团队模板。2.6 提供讨论室、受控委派与侧边聊天。第 8 节保留 Hermes Agent 与 AgentScope ReMe 调研蓝图。 |
 
 ## 过程记录
 
 | 目录 | 说明 |
 |---|---|
 | [acceptance/](acceptance/) | 每一步的验收记录 |
+| [acceptance/step-2.6.md](acceptance/step-2.6.md) | 三种讨论发言规则、受控委派、侧聊隔离及离线浏览器验收 |
 | [acceptance/step-2.5.md](acceptance/step-2.5.md) | 常驻岗位、四分类记忆、技能提案和团队模板的离线门禁、浏览器验收及独立复审 |
 | [acceptance/step-2.4.md](acceptance/step-2.4.md) | 2026-11-27 第二阶段第 2.4 步通过：能力中心（下）技能库（Skills）、全包静态安全扫描、凭据路径防火墙本机只读导入、三层渐进式披露与深浅/390×844 浏览器实操验收，1,304 / 5 |
 | [acceptance/step-2.3.md](acceptance/step-2.3.md) | 2026-11-27 第二阶段第 2.3 / 2.3-R 步通过：能力中心（上）MCP 工具管家、常驻 Stdio 进程池、全局渐进式搜索、头尾截断与溢出分页回查、Streamable HTTP 与右侧连接面板实操验收，1,295 / 5 |

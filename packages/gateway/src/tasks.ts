@@ -5,6 +5,7 @@ import type { AgentKind, ApiError, Approval, PermissionLevel, Task, TaskSource, 
 import { ErrorCode, visionOf } from '@aic/protocol';
 import type { z } from 'zod';
 import type { CreateTaskBody, PatchTaskBody, TasksQuery, TaskActivity } from '@aic/protocol';
+import { type Role } from '@aic/protocol';
 import { getRole, inheritRole } from './roles';
 import { LongMemory } from './long-memory';
 import { TaskQueue } from './task-queue';
@@ -148,6 +149,20 @@ export class TaskService {
   private emitTimers = new Map<string, NodeJS.Timeout>();
   private pending = new Map<string, PendingApproval>();
   private turns = new Set<Promise<void>>();
+  private taskTurns = new Map<string, Promise<void>>();
+  roomLifecycle?: { busy(id:string):boolean; cancel(id:string):void; close():Promise<void> };
+
+  private roomManaged(id:string) {
+    return !!this.db.get('SELECT task_id FROM rooms WHERE task_id=? UNION ALL SELECT task_id FROM task_links WHERE task_id=?',id,id);
+  }
+  roomStatus(id:string,status:'paused'|'review'|'waiting') { this.setStatus(id,status); }
+  async roomTurn(id:string, text:string, automatic:boolean) {
+    await this.prompt(id,text,[],undefined,{},undefined,undefined,automatic?'delegated':'manual',true);
+    await this.taskTurns.get(id);
+    // 主理人等待子岗位期间交还进程名额，同一 Agent 并发为 1 也可以完成会审。
+    await this.dropRuntime(id,'讨论发言结束');
+    if (this.get(id).status!=='review') throw Errors.invalidState('岗位回合未完成，请查看任务中的审批或错误记录');
+  }
   private changeJobs = new Set<Promise<void>>();
   /** 这一轮里有审批超时：回合结束后任务暂停（不进入待验收） */
   private approvalTimedOut = new Set<string>();
@@ -276,6 +291,8 @@ export class TaskService {
     if (['running', 'waiting'].includes(task.status)) task.activity = this.turnActivity.get(id);
     const record = this.workspaces?.get(id);
     task.permissionLevels=(task.agent==='fake'||task.agent==='independent')&&!!record&&['worktree','copy'].includes(row.workspace_kind??'')?['readonly','ask','workspace','full']:['readonly','ask'];
+    const room=this.db.get<{id:string}>('SELECT task_id AS id FROM rooms WHERE task_id=? UNION ALL SELECT r.room_id AS id FROM task_links l JOIN room_rounds r ON r.id=l.round_id WHERE l.task_id=?',id,id);
+    if (room) { task.roomId=room.id; task.permissionLevels=[task.permission]; }
     const operation=this.workspaces?.operation(id);
     if(operation && ['merged','applied','rolled_back','discarded'].includes(operation.state))task.status=operation.state==='discarded'?'discarded':'merged';
     const prep = this.db.get<{state: 'preparing' | 'confirmation_required' | 'failed'; bytes: number | null; error: string | null}>('SELECT * FROM workspace_preparations WHERE task_id=?', id);
@@ -338,7 +355,7 @@ export class TaskService {
 
   async finishWorkspace(id: string, action: 'merge'|'discard'|'rollback'|'open', body?: MergeWorkspaceBody): Promise<WorkspaceOperationResult|{ok:true}> {
     const task=this.get(id);
-    if(this.isBusy(id)||['running','waiting','queued'].includes(task.status))throw Errors.invalidState('请等任务空闲后再操作工作副本。');
+    if(this.roomLifecycle?.busy(id)||this.isBusy(id)||['running','waiting','queued'].includes(task.status))throw Errors.invalidState('请等任务空闲后再操作工作副本。');
     if(FINAL.includes(task.status)&&action!=='rollback'&&action!=='open')throw Errors.invalidState('任务已经结束。');
     this.configuring.add(id);
     try {
@@ -363,6 +380,9 @@ export class TaskService {
   }
 
   async deleteTask(id:string) {
+    if (this.roomLifecycle?.busy(id) || this.db.get('SELECT task_id FROM task_links WHERE parent_id=?',id) ||
+      this.db.get("SELECT id FROM room_rounds WHERE state='running' AND (room_id=? OR id=(SELECT round_id FROM task_links WHERE task_id=?))",id,id))
+      throw Errors.invalidState('请先停止讨论并处理关联子任务，再删除任务');
     const task=this.get(id);if(this.isBusy(id)||['running','waiting','queued'].includes(task.status))throw Errors.invalidState('请等任务空闲后再删除。');
     if(task.workspace?.operation?.state==='pending')throw Errors.invalidState('上次工作区操作尚未核对，暂不能删除恢复记录。');
     this.configuring.add(id);
@@ -605,8 +625,9 @@ export class TaskService {
     }
   }
 
-  async create(body: z.infer<typeof CreateTaskBody>): Promise<Task> {
-    const role=body.roleId ? getRole(this.db,body.roleId) : null;
+  async create(body: z.infer<typeof CreateTaskBody>, room?: { constrain(role:Role):Role; link(id:string):void }): Promise<Task> {
+    const original=body.roleId ? getRole(this.db,body.roleId) : null;
+    const role=original && room ? room.constrain(original) : original;
     if (role) body=inheritRole(body,role);
     if (!this.db.get('SELECT id FROM projects WHERE id = ?', body.projectId)) throw Errors.badRequest('找不到这个项目');
     if (body.groupId && !this.db.get('SELECT id FROM task_groups WHERE id = ?', body.groupId)) throw Errors.badRequest('找不到这个分组');
@@ -623,6 +644,7 @@ export class TaskService {
           VALUES (?,?,?,?,?,'draft',?,'independent',?,?,?,?)`, id, body.projectId, body.groupId ?? null,
           body.title?.trim() || body.prompt.trim().split(/\r?\n/)[0]?.slice(0,40) || '新任务', body.prompt, body.permission, source, this.activityTs(), t, t);
         if (role) this.db.run('UPDATE tasks SET role_id=?,role_config=? WHERE id=?',role.id,JSON.stringify(role),id);
+        room?.link(id);
         this.independentRuntime!.configure(id, body.independent!);
         this.events.append({ type: 'task.created', taskId: id, sessionId: null, data: { task: this.get(id) } });
       });
@@ -640,20 +662,23 @@ export class TaskService {
     }
     const { model, effort } = await this.checkModel(a, body.model, body.effort, profileId);
     // 探测 Agent 和模型期间，制作人可能已停用岗位或收紧权限。
-    if (role && JSON.stringify(getRole(this.db, role.id)) !== JSON.stringify(role)) {
+    if (original && (JSON.stringify(getRole(this.db, original.id)) !== JSON.stringify(original) ||
+        (room && JSON.stringify(room.constrain(original)) !== JSON.stringify(role)))) {
       throw Errors.conflict('岗位配置已经变更，请重新派发');
     }
     const id = newId('t');
     if (body.attachments?.length) this.attachments?.resolve(id, body.attachments);
     const t = now();
     const title = (body.title?.trim() || body.prompt.trim().split(/\r?\n/)[0]!.slice(0, 40)) || '新任务';
-    this.db.run(
-      `INSERT INTO tasks (id, project_id, group_id, title, prompt, status, permission_level, agent, model, effort, profile_id, source, last_activity_at, created_at, updated_at, role_id, role_config)
-       VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      id, body.projectId, body.groupId ?? null, title, body.prompt, body.permission, body.agent, model, effort, profileId, source, this.activityTs(), t, t, role?.id??null, role?JSON.stringify(role):null,
-    );
-    const task = this.get(id);
-    this.events.append({ type: 'task.created', taskId: id, sessionId: null, data: { task } });
+    this.db.tx(() => {
+      this.db.run(
+        `INSERT INTO tasks (id, project_id, group_id, title, prompt, status, permission_level, agent, model, effort, profile_id, source, last_activity_at, created_at, updated_at, role_id, role_config)
+         VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        id, body.projectId, body.groupId ?? null, title, body.prompt, body.permission, body.agent, model, effort, profileId, source, this.activityTs(), t, t, role?.id??null, role?JSON.stringify(role):null,
+      );
+      room?.link(id);
+      this.events.append({ type: 'task.created', taskId: id, sessionId: null, data: { task: this.get(id) } });
+    });
     if (!await this.prepareNewWorkspace(id, !!body.deferPrompt)) return this.get(id);
     if (body.deferPrompt) this.setStatus(id, 'draft');
     else this.startTurn(id, body.prompt, [], [], undefined, source);
@@ -663,6 +688,7 @@ export class TaskService {
   async patch(id: string, body: z.infer<typeof PatchTaskBody>): Promise<Task> {
     const row = this.getRow(id);
     const isolated=!!this.workspaces?.get(id)&&['worktree','copy'].includes(row.workspace_kind??'');
+    if (this.roomManaged(id) && ((body.permission && body.permission!==row.permission_level) || body.autoAllowLowRisk || body.autoMergeOnPass || body.profileId)) throw Errors.forbidden('协作任务沿用派发时的岗位与权限');
     if(body.permission)this.checkTaskPermission(row.agent,body.permission,isolated);
     if (this.configuring.has(id)) throw Errors.invalidState('任务配置正在更新');
     if (body.groupId && !this.db.get('SELECT id FROM task_groups WHERE id = ?', body.groupId)) throw Errors.badRequest('找不到这个分组');
@@ -1048,7 +1074,8 @@ export class TaskService {
     this.setStatus(taskId, 'running');
     const turn = this.runTurn(taskId, messageId, text, abort, inputs, handoff, triggerSource);
     this.turns.add(turn);
-    void turn.finally(() => this.turns.delete(turn));
+    this.taskTurns.set(taskId,turn);
+    void turn.finally(() => { this.turns.delete(turn); if (this.taskTurns.get(taskId)===turn) this.taskTurns.delete(taskId); });
     return messageId;
   }
 
@@ -1329,7 +1356,8 @@ export class TaskService {
     }
   }
 
-  async prompt(taskId: string, text: string, attachmentIds: string[] = [], target?:HandoffTarget, options:HandoffSendOptions={},reverseOf?:string,restore?:{checkpoint:string;revision:string}, triggerSource: TaskSource = 'manual'): Promise<{ taskId: string; messageId: string;pendingHandoffId?:string }> {
+  async prompt(taskId: string, text: string, attachmentIds: string[] = [], target?:HandoffTarget, options:HandoffSendOptions={},reverseOf?:string,restore?:{checkpoint:string;revision:string}, triggerSource: TaskSource = 'manual', roomTurn = false): Promise<{ taskId: string; messageId: string;pendingHandoffId?:string }> {
+    if (!roomTurn && this.roomManaged(taskId) && (target || this.roomLifecycle?.busy(taskId))) throw Errors.invalidState('请在讨论室内发送本轮消息，岗位路由由讨论室管理');
     const row = this.getRow(taskId);
     if (FINAL.includes(this.get(taskId).status)) throw Errors.invalidState('任务已经结束，不能继续发送消息');
     if(this.workspaces?.operation(taskId)?.state==='pending')throw Errors.invalidState('上次项目操作尚未确认完成，暂不能继续任务。');
@@ -1479,6 +1507,7 @@ export class TaskService {
 
   async cancel(taskId: string): Promise<void> {
     this.getRow(taskId);
+    this.roomLifecycle?.cancel(taskId);
     const abort = this.turnAborts.get(taskId);
     if (!abort) return; // 没在执行，取消视为成功（幂等）
     abort.abort();
@@ -1487,6 +1516,7 @@ export class TaskService {
   /** 独立任务的配置 / 恢复操作在整个异步收尾期间占住任务，防止并发发送。 */
   async updateIndependent(taskId: string, action: 'configure' | 'recover' | 'checkpoint', input: IndependentTaskOptions | { expectedRevision: number } | { throughSeq: number; summary: string; expectedTailHash: string }, expectedRevision?: number) {
     const row = this.getRow(taskId);
+    if (action==='configure' && this.roomManaged(taskId)) throw Errors.forbidden('协作任务的模型和预算已随岗位固定');
     if ((row.agent !== 'independent' && action!=='configure') || !this.independentRuntime) throw Errors.badRequest('这个任务不是独立 Agent 任务');
     if (FINAL.includes(row.status) || this.isBusy(taskId)) throw Errors.invalidState('请在任务空闲且未结束时操作');
     this.configuring.add(taskId);
@@ -1507,6 +1537,7 @@ export class TaskService {
    * 同 Agent 换账号（结束进程 → 用新账号重启 → 恢复）；跨 Agent 在 1.4 提供。
    */
   async switch(taskId: string, opts: { agent?: AgentKind | undefined; model?: string | undefined; effort?: string | undefined; profileId?: string | undefined }): Promise<Task> {
+    if (this.roomManaged(taskId)) throw Errors.forbidden('协作任务的模型和岗位已随委派固定');
     const row = this.getRow(taskId);
     if (row.agent === 'independent') throw Errors.badRequest('请在独立任务配置中明确应用服务、模型与预算');
     if (opts.agent && opts.agent !== row.agent) {
@@ -1799,6 +1830,7 @@ export class TaskService {
 
   /** 关闭：中断所有执行中的任务，关闭全部 Agent 会话 */
   async shutdown() {
+    await this.roomLifecycle?.close();
     if (this.idleTimer) { clearInterval(this.idleTimer); this.idleTimer = null; }
     for (const abort of this.turnAborts.values()) abort.abort();
     await Promise.allSettled([...this.turns]);

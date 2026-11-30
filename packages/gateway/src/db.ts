@@ -393,6 +393,17 @@ const MIGRATIONS: string[] = [
    CREATE INDEX IF NOT EXISTS idx_independent_attempts_created ON independent_request_attempts(created_at);
    CREATE INDEX IF NOT EXISTS idx_summary_requests_created ON handoff_summary_requests(created_at);`,
   memoryMigration,
+  // v33：讨论轮次、委派关系与独立于主任务事件库的侧聊记录。
+  `CREATE TABLE rooms(task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE, lead_id TEXT NOT NULL, members TEXT NOT NULL);
+   CREATE TABLE room_rounds(id TEXT PRIMARY KEY, room_id TEXT NOT NULL REFERENCES rooms(task_id) ON DELETE CASCADE,
+     text TEXT NOT NULL, mode TEXT NOT NULL, state TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', posts TEXT NOT NULL DEFAULT '[]');
+   CREATE INDEX room_round_history ON room_rounds(room_id);
+   CREATE UNIQUE INDEX room_active ON room_rounds(room_id) WHERE state='running';
+   CREATE TABLE task_links(task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+     round_id TEXT NOT NULL REFERENCES room_rounds(id) ON DELETE CASCADE, parent_id TEXT NOT NULL REFERENCES tasks(id), role_id TEXT NOT NULL);
+   CREATE INDEX room_children ON task_links(round_id);
+   CREATE TABLE side_threads(id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE, entry TEXT NOT NULL);
+   CREATE INDEX side_history ON side_threads(task_id);`,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

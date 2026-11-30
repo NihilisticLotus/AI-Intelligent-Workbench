@@ -29,7 +29,7 @@ import { ContextRing } from './ContextRing';
 
 const busyStatuses = new Set<Task['status']>(['running', 'waiting', 'queued']);
 
-export function Composer({ task, pending, config, blocking }: { task: Task; pending: Approval[]; config: SessionCfg; blocking?: ApiError | null }) {
+export function Composer({ task, pending, config, blocking, sendRoom, roomBlocked }: { sendRoom?:(text:string)=>Promise<void>; roomBlocked?:boolean; task: Task; pending: Approval[]; config: SessionCfg; blocking?: ApiError | null }) {
   const attachments = useAttachments(task.id);
   const attachmentInput = useAttachmentInput(attachments.add);
   const target = useTarget(task.id,task.agent);
@@ -95,14 +95,24 @@ export function Composer({ task, pending, config, blocking }: { task: Task; pend
     }
   }, [task.id, text, attachments.ids.join(','),draftReady]);
 
+  useEffect(()=>{
+    const adopt=(event:Event)=>{
+      const e=event as CustomEvent<{id:string;text:string}>;
+      if (e.detail.id!==task.id || !draftReady || text.length+e.detail.text.length+2>100000) return;
+      setText([text,e.detail.text].filter(Boolean).join('\n\n'));e.preventDefault();
+    };
+    window.addEventListener('aic-adopt-side',adopt);return()=>window.removeEventListener('aic-adopt-side',adopt);
+  },[task.id,draftReady,text]);
+
   const working = busyStatuses.has(task.status);
   const finished=['merged','discarded'].includes(task.status);
   const handoffSending=useHandoffSending(task.id);
-  const canSend = !handoffSending && !finished && online && draftReady && (!working || !!target) && !sending && (text.trim().length > 0 || annos.length > 0 || attachments.ids.length>0) && !attachments.uploading && !attachments.failed;
+  const canSend = !roomBlocked && !handoffSending && !finished && online && draftReady && (!working || !!target) && !sending && (text.trim().length > 0 || annos.length > 0 || attachments.ids.length>0) && !attachments.uploading && !attachments.failed;
 
   const send = async (force = false) => {
     if (!canSend) return;
     if(imageCount && (warning.vision===false || (warning.vision===null&&!force))){setBlocked(true);toast(warning.text,'attn');setTimeout(()=>document.querySelector<HTMLElement>('.attachment-warning button')?.focus(),0);setTimeout(()=>setBlocked(false),700);return;}
+    if (sendRoom && attachments.ids.length) {toast('讨论发言请使用文字，移除附件后再发');return;}
     const body = composeWithAnnotations(text, annos);
     setSending(true);
     if (target) setHandoffSending(task.id,true);
@@ -115,11 +125,14 @@ export function Composer({ task, pending, config, blocking }: { task: Task; pend
         if (choice==='stop') await cancelTask(task.id);
         await waitForIdle(task.id);
       }
+      if (sendRoom) await sendRoom(body);
+      else {
       const result = await sendPrompt(task.id, body, attachments.ids,target);
       if (result.pendingHandoffId) {
         const confirmation = await confirmHandoff(task.id,result.pendingHandoffId);
         if (!confirmation) return;
         await sendPrompt(task.id,body,attachments.ids,target,confirmation);
+      }
       }
       selectTarget(task.id,task.agent);
       attachments.clear();
@@ -183,7 +196,7 @@ export function Composer({ task, pending, config, blocking }: { task: Task; pend
             <button type="button" className="btn sm ghost" onClick={() => requestFocusApproval(pending[0]!.id)}>跳到审批</button>
           </div>
         ) : null}
-        <div className={'compose-box'+(attachmentInput.dragging?' dragging':'')+(blocked?' attachment-blocked':'')} {...attachmentInput.handlers}>
+        <div className={'compose-box'+(attachmentInput.dragging?' dragging':'')+(blocked?' attachment-blocked':'')} {...(sendRoom?{}:attachmentInput.handlers)}>
           {working&&idleNotice?<div className="attachment-warning" role="status">正在处理 · {Math.max(0,Math.floor((now-(lastUser?.ts??now))/1000))} 秒，Agent 暂时没有回应。<button type="button" className="btn sm" onClick={stop}>停止</button></div>:null}
           <Attachments state={attachments} taskId={task.id} info={visionInfo} model={visionConfig.model} onModel={(model)=>void chooseImageModel(model)} onBlocked={()=>void send(true)}/>
           <input type="file" multiple hidden ref={attachmentInput.input} onChange={(e)=>{attachments.add(Array.from(e.target.files??[]));e.target.value='';}}/>
@@ -199,9 +212,9 @@ export function Composer({ task, pending, config, blocking }: { task: Task; pend
               if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); }
             }} />
           <div className="compose-bar">
-            <button type="button" className="btn ghost icon sm" aria-label="添加附件" title="选择文件或粘贴、拖入图片" disabled={sending} onClick={()=>attachmentInput.input.current?.click()}><Icon name="clip" /></button>
-            <PhotoAttachment add={attachments.add} disabled={sending} />
-            <Switcher task={task} config={config} online={online && !sending && !handoffSending} />
+            {!sendRoom && <><button type="button" className="btn ghost icon sm" aria-label="添加附件" title="选择文件或粘贴、拖入图片" disabled={sending} onClick={()=>attachmentInput.input.current?.click()}><Icon name="clip" /></button>
+            <PhotoAttachment add={attachments.add} disabled={sending} /></>}
+            {!task.roomId && <Switcher task={task} config={config} online={online && !sending && !handoffSending} />}
             <span className="grow" />
             <PermChip task={task} online={online} />
             {working ? (

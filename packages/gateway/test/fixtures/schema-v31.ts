@@ -1,5 +1,6 @@
 /** 创建旧版本迁移样本时，先移除 v32 的派生结构，保留真实 v31 任务和事件。 */
 export const restoreV31 = `
+  DROP TABLE side_threads; DROP TABLE task_links; DROP TABLE room_rounds; DROP TABLE rooms;
   DROP INDEX idx_search_delta; DROP TRIGGER search_checkpoint_add; DROP TRIGGER search_checkpoint_remove;
   DROP TRIGGER search_handoff_add; DROP TRIGGER search_handoff_remove; DROP TRIGGER search_handoff_edit; DROP TRIGGER search_event_edit;
   DROP TRIGGER memory_add; DROP TRIGGER memory_edit; DROP TRIGGER memory_remove;

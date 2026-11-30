@@ -46,3 +46,7 @@ node node_modules/tsx/dist/cli.mjs scripts/dev/verify-room.mts
 | `node node_modules/tsx/dist/cli.mjs scripts/dev/verify-room.mts` | 三岗位讨论、独立工作树、侧聊事件计数、草稿恢复、两种窄屏和双主题通过，退出码 0 |
 
 本步按用户要求使用离线演示 Agent 与本机模型夹具。真实第三方账号、外部付费模型推理不在这次验收范围内。非演示任务的侧聊使用已配置的交接摘要模型，共用其辅助请求额度。构建仍有主 JavaScript 包超过 Vite 默认 500 kB 的体积提示。
+
+## 已验证提交
+
+功能、回归用例与截图对应 `db569a6..2f7463a`。

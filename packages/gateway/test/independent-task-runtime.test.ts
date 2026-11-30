@@ -9,6 +9,8 @@ import { createHash } from 'node:crypto';
 import { IndependentTaskState, type IndependentTaskOptions } from '@aic/protocol';
 import { startGw, type TestGw } from './helpers';
 import { SCHEMA_VERSION, openDb } from '../src/db';
+import { RoleInput } from '@aic/protocol';
+import { saveRole } from '../src/roles';
 import { MemorySecretStore } from '../src/secrets';
 
 let gateway: TestGw | undefined, server: Server | undefined;
@@ -47,6 +49,23 @@ async function setup(respond: (n: number, body: any) => unknown = () => done('�
 }
 
 describe('正式独立任务的离线接口与闭环', () => {
+  it('重新绑定的独立岗位按服务选择派发，恢复旧会话后系统前缀逐字相同',async()=>{
+    const f=await setup();
+    const role=saveRole(f.s.db,RoleInput.parse({name:'复核员',agent:'independent',model:'模板推荐名',effort:'模板推荐档',independent:f.options}));
+    const created=await f.s.tasks.create({projectId:f.task.projectId,roleId:role.id,agent:'fake',permission:'readonly',prompt:'复核',deferPrompt:true});
+    expect(created).toMatchObject({agent:'independent',permission:'ask'});
+    await f.s.tasks.prompt(created.id,'第一轮');await f.s.tasks.idle();
+    expect(f.bodies).toHaveLength(1);
+    // v31 的旧会话没有冻结列，但其第一轮已经发给了模型。
+    f.s.db.run('UPDATE sessions SET memory_prefix=NULL WHERE task_id=?',created.id);
+    await f.s.longMemory.write(f.task.projectId,{category:'project_rule',title:'下一场会议',content:'新会话才生效'});
+    const prior=f.s.independentRuntime.state(created.id);
+    await f.s.tasks.updateIndependent(created.id,'configure',prior.options,prior.revision);
+    await f.s.tasks.prompt(created.id,'第二轮');await f.s.tasks.idle();
+    expect(f.bodies).toHaveLength(2);
+    expect(f.bodies[1].messages[0]).toEqual(f.bodies[0].messages[0]);
+    expect(f.s.db.get('SELECT memory_prefix FROM sessions WHERE task_id=?',created.id)?.memory_prefix).toBe('');
+  });
   it('零工具长会话自动交接已核实的事实，实收正文说明不能回查', async () => {
     const f = await setup(() => done('接下来核对 Level.txt。'));
     const task = await f.s.tasks.create({projectId:f.task.projectId, agent:'fake', permission:'readonly', prompt:'核对北门', deferPrompt:true});

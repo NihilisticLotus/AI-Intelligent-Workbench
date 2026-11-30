@@ -155,6 +155,17 @@ export class SkillService {
     const backup = path.join(stage, 'backup');
     let backedUp = false;
     let installed = false;
+    let outerTransaction = false;
+    const cleanup = () => {
+      if (!backedUp) {
+        try { rmSync(stage, { recursive: true, force: true }); } catch { /* 暂存目录可稍后清理 */ }
+      }
+    };
+    const restore = () => {
+      if (installed) renameSync(dir, next);
+      if (backedUp) renameSync(backup, dir);
+      backedUp = false;
+    };
     try {
       const manifest = files.map((file) => {
         const rel = normalizeRelativeSkillPath(file.path);
@@ -170,19 +181,19 @@ export class SkillService {
       renameSync(next, dir);
       installed = true;
       const result = save(manifest.sort((a, b) => (a.path === 'SKILL.md' ? -1 : b.path === 'SKILL.md' ? 1 : a.path.localeCompare(b.path))));
-      backedUp = false;
-      return result;
-    } catch (error) {
-      if (installed) renameSync(dir, next);
-      if (backedUp) {
-        renameSync(backup, dir);
+      outerTransaction = this.db.inTransaction;
+      if (outerTransaction) {
+        this.db.afterRollback(() => { restore(); cleanup(); });
+        this.db.afterCommit(() => { backedUp = false; cleanup(); });
+      } else {
         backedUp = false;
       }
+      return result;
+    } catch (error) {
+      restore();
       throw error;
     } finally {
-      if (!backedUp) {
-        try { rmSync(stage, { recursive: true, force: true }); } catch { /* 已提交的技能仍然有效 */ }
-      }
+      if (!outerTransaction) cleanup();
     }
   }
 

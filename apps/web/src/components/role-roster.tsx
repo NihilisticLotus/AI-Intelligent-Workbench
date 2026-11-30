@@ -81,11 +81,12 @@ function TeamDialog({roles,onClose,onDone}:{roles:Role[];onClose:()=>void;onDone
     }}/></label>
     <label className="field">模板正文<textarea disabled={a.disabled} rows={5} value={markdown} onChange={e=>update(e.target.value)}/></label>
     <button className="btn" disabled={a.disabled||!markdown} onClick={()=>a.run(async()=>setPreview(await learningRequest('POST','/team/preview',TeamPreview,{markdown})))}>预览并扫描</button>
-    {preview&&<section><h4>导入预览</h4><ul>{preview.team.roles.map((r,i)=><li key={i}>{r.name} · {r.skills.length} 项技能</li>)}</ul>
+    {preview&&<section><h4>导入预览</h4><ul>{preview.team.roles.map((r,i)=><li key={i}>{r.name}{r.model&&' · '+r.model}{r.effort&&' · '+r.effort} · {r.skills.length ? r.skills.map(key=>preview.team.skills.find(sk=>sk.key===key)?.name).join('、') : '未绑定技能'}</li>)}</ul>
+      {preview.team.skills.length>0&&<details><summary>查看将导入的技能正文</summary>{preview.team.skills.map(sk=><section key={sk.key}><h4>{sk.name}</h4><pre className="learning-diff">{sk.markdown}</pre></section>)}</details>}
       <p>共 {preview.team.skills.length} 项技能，外部 MCP 默认关闭。独立 Agent 岗位需重新绑定本机模型后启用。</p>
       <p>安全扫描 · {preview.scan.riskLevel==='safe'?'通过':preview.scan.riskLevel==='danger'?'高危，已拦截':'请核对提示'}</p>
       {preview.scan.findings.map((f,i)=><p key={i}>{f.title}</p>)}
       <button className="btn primary" disabled={a.disabled||preview.scan.riskLevel==='danger'} onClick={()=>a.run(async()=>{
-        const result=await learningRequest('POST','/team/import',Role.array(),{markdown});toast('已导入 '+result.length+' 个岗位');onDone();onClose();
+        const result=await learningRequest('POST','/team/import',Role.array(),{markdown,previewId:preview.previewId});toast('已导入 '+result.length+' 个岗位');onDone();onClose();
       })}>确认导入</button></section>}<Feedback error={a.error} remote={a.remote}/></Dialog>;
 }

@@ -639,6 +639,10 @@ export class TaskService {
       this.agentSvc.profiles.resolve(body.agent, profileId);
     }
     const { model, effort } = await this.checkModel(a, body.model, body.effort, profileId);
+    // 探测 Agent 和模型期间，制作人可能已停用岗位或收紧权限。
+    if (role && JSON.stringify(getRole(this.db, role.id)) !== JSON.stringify(role)) {
+      throw Errors.conflict('岗位配置已经变更，请重新派发');
+    }
     const id = newId('t');
     if (body.attachments?.length) this.attachments?.resolve(id, body.attachments);
     const t = now();
@@ -997,7 +1001,7 @@ export class TaskService {
       });
       const notes=new LongMemory(this.db);
       if (conn.resumed && prev) {
-        this.db.run('UPDATE sessions SET memory_prefix=(SELECT memory_prefix FROM sessions WHERE id=?) WHERE id=?',prev.id,sessionId);
+        this.db.run("UPDATE sessions SET memory_prefix=coalesce((SELECT memory_prefix FROM sessions WHERE id=?),'') WHERE id=?",prev.id,sessionId);
       }
       const prefix=notes.freeze(taskId,sessionId);
       const rt: Runtime = { initialPrefix:conn.resumed?'':prefix, sessionId, conn, profileId: profile?.id ?? null, release, lastActive: now(), closing: false, secrets, redactor };

@@ -832,13 +832,14 @@ export class McpHub {
     rawArgs: Record<string, unknown>,
     signal?: AbortSignal,
     authorize?: McpToolAuthorization,
+    sessionId?: string,
   ): Promise<{ text: string; isError: boolean; serverName: string; toolName: string; overflowId?: string | null }> {
     const { dispatch } = this.exposedToolsFor(taskId, agent);
     const entry = dispatch.get(exposedName);
     if (!entry) throw Errors.notFound(`当前任务未启用这个 MCP 工具：${exposedName}`);
 
     if (entry.mode === 'memory_search') {
-      return {text:await (this.longMemory??new LongMemory(this.db,this.secrets)).search(taskId,typeof rawArgs.query==='string'?rawArgs.query:''),isError:false,serverName:'工作台记忆',toolName:'检索'};
+      return {text:await (this.longMemory??new LongMemory(this.db,this.secrets)).search(taskId,typeof rawArgs.query==='string'?rawArgs.query:'',sessionId),isError:false,serverName:'工作台记忆',toolName:'检索'};
     }
     if (entry.mode === 'skill_list') {
       const q = typeof rawArgs.query === 'string' ? rawArgs.query : '';
@@ -1103,7 +1104,7 @@ export class McpHub {
       throw Errors.unauthorized('MCP 桥接只允许在当前回合调用工具');
     }
     const res = await this.executeExposedTool(grant.taskId, grant.agent, body.name, body.arguments,
-      signal ? AbortSignal.any([signal, promptSignal]) : promptSignal, grant.authorize);
+      signal ? AbortSignal.any([signal, promptSignal]) : promptSignal, grant.authorize, grant.sessionId);
     return { isError: res.isError, content: [{ type: 'text', text: res.text }] };
   }
 }

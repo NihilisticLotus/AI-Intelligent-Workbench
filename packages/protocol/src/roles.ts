@@ -8,7 +8,7 @@ export const RoleInput = z.object({
   name: z.string().trim().min(1).max(80), icon: z.string().trim().min(1).max(12).default('●'),
   color: z.string().regex(/^#[0-9a-f]{6}$/i).default('#63958a'),
   persona: z.string().trim().max(4000).default(''), agent: z.lazy(() => AgentKind).default('fake'),
-  model: id.nullable().default(null), effort: id.nullable().default(null),
+  model: z.string().min(1).max(200).nullable().default(null), effort: id.nullable().default(null),
   independent: z.lazy(() => IndependentTaskOptions).nullable().default(null),
   permission: z.lazy(() => PermissionLevel).default('ask'), enabled: z.boolean().default(true),
   serverIds: ids.default([]), skillIds: ids.default([]),
@@ -29,5 +29,7 @@ export const TeamPackage = z.object({
   version: z.literal(1), roles: z.array(TeamRole).min(1).max(80),
   skills: z.array(z.object({ key: id, name: z.string().min(1).max(80), markdown: z.string().min(1).max(262144) }).strict()).max(128),
 }).strict();
-export const TeamPreview = z.object({ team: TeamPackage, scan: SkillScanReport });
+export type TeamPackage = z.infer<typeof TeamPackage>;
+export const TeamImportBody = TeamMarkdown.extend({ previewId: id });
+export const TeamPreview = z.object({ team: TeamPackage, scan: SkillScanReport, previewId: id });
 export type TeamPreview = z.infer<typeof TeamPreview>;

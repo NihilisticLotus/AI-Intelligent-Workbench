@@ -108,14 +108,19 @@ export class LongMemory {
       this.record(id,before.title,action,before);
     });
   }
-  undo(project:string|null,revision:string) {
-    this.db.tx(()=>{
-      const r=this.history(project).find(item=>String(item.id)===revision);
-      if (!r || !this.state(project).revisions.find(item=>item.id===revision)?.canUndo) throw Errors.conflict('请先撤销这条记忆较新的修改');
-      const current=this.get(r.entryId);
-      const previous=r.before_json?MemoryEntry.parse(JSON.parse(r.before_json)):null;
-      this.save(current.id,project,previous??current,previous?previous.archivedAt:Date.now());
-      this.record(current.id,current.title,'撤销'+r.action,current,r.id);
+  async undo(project: string | null, revision: string) {
+    const record = this.history(project).find(item => String(item.id) === revision);
+    const canUndo = () => this.state(project).revisions.some(item => item.id === revision && item.canUndo);
+    if (!record || !canUndo()) throw Errors.conflict('请先撤销这条记忆较新的修改');
+    const previous = record.before_json ? MemoryEntry.parse(JSON.parse(record.before_json)) : null;
+    const current = this.get(record.entryId);
+    const { category, title, content } = previous ?? current;
+    const input = { category, title, content };
+    const restored = previous && previous.archivedAt === null ? await this.clean(input) : input;
+    this.db.tx(() => {
+      if (!canUndo()) throw Errors.conflict('修订已变更，请刷新历史');
+      this.save(current.id, project, restored, previous ? previous.archivedAt : Date.now());
+      this.record(current.id, current.title, '撤销'+record.action, current, record.id);
     });
   }
   async tidy(project:string|null,ids:string[],action:'archive'|'merge') {
@@ -132,7 +137,13 @@ export class LongMemory {
   }
   freeze(taskId:string,sessionId:string) {
     const existing=this.db.get<{memory_prefix:string|null}>('SELECT memory_prefix FROM sessions WHERE id=? AND task_id=?',sessionId,taskId);
-    if (existing?.memory_prefix!=null) return existing.memory_prefix;
+    if (!existing) throw Errors.notFound('会话不属于当前任务');
+    if (existing.memory_prefix!==null) return existing.memory_prefix;
+    // v31 及更早的独立会话已经发过消息，当时的长期记忆前缀为空。
+    if (this.db.get('SELECT 1 FROM independent_turns WHERE session_id=? LIMIT 1',sessionId)) {
+      this.db.run("UPDATE sessions SET memory_prefix='' WHERE id=?",sessionId);
+      return '';
+    }
     const task=this.db.get<{project_id:string;role_config:string|null}>('SELECT project_id,role_config FROM tasks WHERE id=?',taskId);
     if (!task) return '';
     const persona=task.role_config?(JSON.parse(task.role_config) as Role).persona:'';
@@ -141,7 +152,7 @@ export class LongMemory {
     this.db.run('UPDATE sessions SET memory_prefix=? WHERE id=? AND task_id=? AND memory_prefix IS NULL',prefix,sessionId,taskId);
     return prefix;
   }
-  async search(taskId:string,raw:string) {
+  async search(taskId:string,raw:string,sessionId?:string) {
     const wrap=(s:string)=>wrapProvenance('external_data','项目记忆与历史检索',s);
     const q=raw.replace(/[\u0000-\u001f]/g,' ').trim().slice(0,120);
     const task=this.db.get<{project_id:string}>('SELECT project_id FROM tasks WHERE id=?',taskId);
@@ -156,7 +167,11 @@ export class LongMemory {
     const neighbours=scope.filter(n=>!hits.some(h=>h.id===n.id) && hits.some(h=>h.links.includes(n.title)||n.links.includes(h.title))).slice(0,8);
     const found=[...hits,...neighbours];
     const fragments=this.db.all<{text:string;taskId:string}>(`SELECT f.text,f.task_id AS taskId FROM session_search_fts f JOIN tasks t ON t.id=f.task_id
-      WHERE t.project_id=? AND t.id<>? AND ${historyFilter} ORDER BY ${full?'rank':'f.rowid DESC'} LIMIT 8`,task.project_id,taskId,pattern);
+      WHERE t.project_id=? AND ${historyFilter} AND (t.id<>? OR (? IS NOT NULL AND (
+        EXISTS(SELECT 1 FROM events e WHERE e.seq=f.rowid AND e.session_id<>?) OR
+        (f.rowid%3=-1 AND EXISTS(SELECT 1 FROM independent_checkpoints c WHERE c.rowid=(-f.rowid-1)/3 AND c.session_id<>?)) OR
+        (f.rowid%3=-2 AND EXISTS(SELECT 1 FROM handoffs h WHERE h.rowid=(-f.rowid-2)/3 AND h.from_session_id<>?))
+      ))) ORDER BY ${full?'rank':'f.rowid DESC'} LIMIT 8`,task.project_id,pattern,taskId,sessionId??null,sessionId??null,sessionId??null,sessionId??null);
     const text=[...found.map(line),...fragments.map(f=>f.text)].join('\n');
     const redact=await redactorFor(this.secrets,text);
     this.db.tx(()=>found.forEach(m=>this.db.run('UPDATE memory_entries SET hit_count=hit_count+1,last_used_at=? WHERE id=?',Date.now(),m.id)));

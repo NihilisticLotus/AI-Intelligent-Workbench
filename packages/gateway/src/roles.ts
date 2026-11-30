@@ -35,7 +35,7 @@ export function saveRole(db: Db, config: RoleInput, id = newId('role')) {
 
 export function inheritRole(body: z.infer<typeof CreateTaskBody>, role: Role) {
   if (!role.enabled) throw Errors.invalidState('这个岗位已停用');
-  return { ...body, agent: role.agent, model: role.model, effort: role.effort, permission: role.permission,
+  return { ...body, agent: role.agent, model: role.independent ? null : role.model, effort: role.independent ? null : role.effort, permission: role.permission,
     profileId: null, independent: role.independent ?? undefined };
 }
 

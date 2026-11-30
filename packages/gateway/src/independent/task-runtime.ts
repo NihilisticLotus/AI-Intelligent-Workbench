@@ -294,7 +294,7 @@ export class IndependentTaskRuntime {
               } finally { clock?.resume(); }
             };
             try {
-              const res = await this.mcp.executeExposedTool(taskId, 'independent', call.name, args, signal, authorize);
+              const res = await this.mcp.executeExposedTool(taskId, 'independent', call.name, args, signal, authorize, sessionId);
               ok = !res.isError;
               return { role: 'tool', callId: call.id, name: call.name, outcome: ok ? 'ok' : 'error', text: res.text };
             } catch (err) {

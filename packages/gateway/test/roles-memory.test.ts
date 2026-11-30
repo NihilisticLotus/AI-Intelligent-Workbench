@@ -1,6 +1,6 @@
 import { afterEach,beforeEach,describe,expect,it,vi } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdtempSync,rmSync } from 'node:fs';
+import { mkdtempSync,readdirSync,rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { CreateSkillBody,RoleInput,type MemoryInput } from '@aic/protocol';
@@ -12,7 +12,7 @@ import { LongMemory } from '../src/long-memory';
 import { TaskLessons,prepareSuggestions } from '../src/task-learning';
 import { getRole,saveRole } from '../src/roles';
 import { MemorySecretStore } from '../src/secrets';
-import { exportTeam,importTeam,previewTeam } from '../src/team-template';
+import { exportTeam,TeamImports,previewTeam } from '../src/team-template';
 
 const note=(title:string,content:string,category:MemoryInput['category']='project_rule')=>({category,title,content});
 const fakeKey='synthetic-custom-credential-for-offline-tests';
@@ -26,6 +26,120 @@ afterEach(async()=>{if(gw)await gw.stop();});
 
 describe('有界记忆与岗位派发',()=>{
   beforeEach(()=>setup());
+  it('采纳前凭据清单变化时须重新提炼，旧草稿不落入库', async () => {
+    const s=gw.gw.services, id=await task(), lessons=new TaskLessons(memory,s.skills);
+    s.events.append({taskId:id,sessionId:null,type:'message.user',data:{messageId:'note',text:'决定记录 '+fakeKey}});
+    const draft=await lessons.propose({taskId:id});
+    await s.secrets.save(fakeKey);
+    await expect(lessons.decideProposal(draft.id,true)).rejects.toThrow('重新脱敏');
+    expect(s.skills.list()).toHaveLength(0);
+    const next=await lessons.propose({taskId:id});
+    await lessons.decideProposal(next.id,true);
+    expect(s.skills.verifiedSkill(s.skills.list()[0]!.id).markdown).not.toContain(fakeKey);
+  });
+
+  it('已经沉淀的决定不占用本轮六条抢救建议的名额',async()=>{
+    const id=await task();
+    const lines=['必须保留的新决定',...Array.from({length:6},(_,i)=>'决定沿用规则'+i)];
+    for (const text of lines.slice(1)) await memory.write(project,note(text,text));
+    memory.db.tx(await prepareSuggestions(memory,id,lines.join('\n')));
+    expect(new TaskLessons(memory,gw.gw.services.skills).state(id).suggestions.map(s=>s.content)).toEqual([lines[0]]);
+  });
+
+  it('异步派发期间变更岗位会取消旧配置的创建', async () => {
+    const s = gw.gw.services;
+    const role = saveRole(s.db, RoleInput.parse({name:'工作副本策划',permission:'workspace'}));
+    const operation = s.tasks.create({projectId:project,roleId:role.id,agent:'fake',permission:'ask',deferPrompt:true,prompt:'检查变更'});
+    saveRole(s.db, RoleInput.parse({name:role.name,permission:'readonly'}), role.id);
+    await expect(operation).rejects.toThrow('岗位');
+    expect(s.db.get('SELECT id FROM tasks WHERE role_id=?',role.id)).toBeUndefined();
+    expect(s.tasks.get(await task('重新派发',{roleId:role.id})).permission).toBe('readonly');
+  });
+
+  it('撤销复核当前的脱敏规则，两个同时撤销的请求只生效一次', async () => {
+    const row = await memory.write(project,note('备注',fakeKey));
+    await memory.write(project,note('备注','现行内容'),row.id);
+    await gw.gw.services.secrets.save(fakeKey);
+    const revision = memory.state(project).revisions[0]!.id;
+    const result = await Promise.allSettled([memory.undo(project,revision),memory.undo(project,revision)]);
+    expect(result.filter(r=>r.status==='fulfilled')).toHaveLength(1);
+    expect(memory.get(row.id).content).toBe('***');
+    expect(memory.state(project).revisions.filter(r=>r.action==='撤销编辑')).toHaveLength(1);
+  });
+
+  it('同一任务可以检索之前会话的片段，本轮输入不回显', async () => {
+    const s=gw.gw.services, id=await task('同任务记录');
+    for (const [sessionId,text] of [['earlier','预算建议沿用旧数值'],['current','预算建议等待复核']] as const) {
+      s.db.run("INSERT INTO sessions(id,task_id,agent_id,status,started_at) VALUES(?,?,'fake','active',1)",sessionId,id);
+      s.events.append({taskId:id,sessionId,type:'message.user',data:{messageId:sessionId,text}});
+    }
+    const {text}=await s.mcp.executeExposedTool(id,'fake','aic_memory__search',{query:'预算建议'},undefined,undefined,'current');
+    expect(text).toContain('预算建议沿用旧数值');
+    expect(text).not.toContain('预算建议等待复核');
+  });
+
+  it('提案登记失败会恢复数据库及技能文件，待审草稿仍可重试', async () => {
+    const s=gw.gw.services, id=await task('离线复盘'), lessons=new TaskLessons(memory,s.skills);
+    const target=s.skills.create(CreateSkillBody.parse({name:'已有技能',markdown:'# 既有正文',extraFiles:[{path:'references/table.md',content:'既有附录'}]}));
+    const proposed=await lessons.propose({taskId:id},target.id);
+    const added=await lessons.propose({taskId:id});
+    const skillDir=path.join(gw.dataDir,'skills');
+    const originalFiles=readdirSync(skillDir);
+    // 模拟登记采纳记录时发生存储错误。
+    s.db.exec("CREATE TEMP TRIGGER review_interrupted BEFORE UPDATE ON skill_proposals BEGIN SELECT RAISE(ABORT,'模拟写入中断'); END");
+    for(const draft of [proposed,added]) {
+      await expect(lessons.decideProposal(draft.id,true)).rejects.toThrow('模拟写入中断');
+      expect(lessons.proposal(draft.id).status).toBe('draft');
+    }
+    expect(s.skills.verifiedSkill(target.id).markdown).toBe(target.markdown);
+    expect(readdirSync(skillDir)).toEqual(originalFiles);
+    s.db.exec('DROP TRIGGER review_interrupted');
+    await lessons.decideProposal(proposed.id,true);
+    expect(s.skills.verifiedSkill(target.id).markdown).toBe(proposed.markdown);
+  });
+
+  it('团队导入中断时回滚全部岗位和技能文件，原预览可以重试',async()=>{
+    const s=gw.gw.services;
+    const skill=s.skills.create(CreateSkillBody.parse({name:'预算表',markdown:'取整后核算。'}));
+    const role=saveRole(s.db,RoleInput.parse({name:'预算复核',skillIds:[skill.id]}));
+    const {markdown}=await exportTeam(s,[role.id]);
+    const imports=new TeamImports(s), preview=await imports.preview('local',markdown);
+    const files=readdirSync(path.join(gw.dataDir,'skills'));
+    s.db.exec("CREATE TEMP TRIGGER review_import_interrupted BEFORE INSERT ON role_skills BEGIN SELECT RAISE(ABORT,'模拟导入中断'); END");
+    await expect(imports.confirm('local',preview.previewId,markdown)).rejects.toThrow('模拟导入中断');
+    expect(s.skills.list().map(sk=>sk.id)).toEqual([skill.id]);
+    expect(readdirSync(path.join(gw.dataDir,'skills'))).toEqual(files);
+    expect(s.db.get('SELECT count(*) AS n FROM roles')?.n).toBe(1);
+    s.db.exec('DROP TRIGGER review_import_interrupted');
+    expect(await imports.confirm('local',preview.previewId,markdown)).toHaveLength(1);
+  });
+
+  it('同一份团队模板必须由预览设备确认，重复确认不重复创建',async()=>{
+    const role=saveRole(memory.db,RoleInput.parse({name:'导入验收'}));
+    const {markdown}=await exportTeam(gw.gw.services,[role.id]);
+    const preview=await gw.api('POST','/learning/team/preview',{token,body:{markdown}});
+    expect(preview.status).toBe(200);
+    expect(preview.json.previewId).toEqual(expect.any(String));
+    const confirm=(device:string,body:unknown)=>gw.api('POST','/learning/team/import',{token:device,body});
+    const body={markdown,previewId:preview.json.previewId};
+    expect((await confirm(token,{markdown})).status).toBe(400);
+    expect((await confirm(await gw.pair('另一台本机设备'),body)).status).toBe(409);
+    expect((await confirm(token,{...body,markdown:markdown+'\n'})).status).toBe(409);
+    const responses=await Promise.all([confirm(token,body),confirm(token,body)]);
+    expect(responses.map(r=>r.status).sort()).toEqual([201,409]);
+    expect(memory.db.get('SELECT count(*) AS count FROM roles')?.count).toBe(2);
+  });
+
+  it('团队模板在 JSON 字符串解码后再给用户显示字段，导出可重新导入',async()=>{
+    const s=gw.gw.services, testValue='样例"字段\\分隔符';
+    await s.secrets.save(testValue);
+    const role=saveRole(s.db,RoleInput.parse({name:'推荐模型',model:testValue}));
+    const {markdown}=await exportTeam(s,[role.id]);
+    expect(markdown).not.toContain(JSON.stringify(testValue));
+    const decoded=await previewTeam(s,markdown.replace('"model":"***"','"model":'+JSON.stringify(testValue)));
+    expect(decoded.team.roles[0]!.model).toBe('***');
+  });
+
   it('岗位 CRUD 与派发快照保留执行器、工具作用域与花费阀门',async()=>{
     const s=gw.gw.services;
     const sk=s.skills.create(CreateSkillBody.parse({name:'已绑定',markdown:'复核数值'}));
@@ -55,10 +169,10 @@ describe('有界记忆与岗位派发',()=>{
     await memory.tidy(null,[a.id,b.id],'merge');
     expect(memory.get(a.id).content).toContain('简短回复');expect(memory.get(b.id).archivedAt).not.toBeNull();
     const history=memory.state(null).revisions;
-    expect(()=>memory.undo(null,history.at(-1)!.id)).toThrow('较新');
-    for(const r of history.slice(0,2))memory.undo(null,r.id);
+    await expect(memory.undo(null,history.at(-1)!.id)).rejects.toThrow('较新');
+    for(const r of history.slice(0,2))await memory.undo(null,r.id);
     expect(memory.active(null)).toHaveLength(2);
-    memory.archive(a.id,'删除');memory.undo(null,memory.state(null).revisions[0]!.id);
+    memory.archive(a.id,'删除');await memory.undo(null,memory.state(null).revisions[0]!.id);
     expect(memory.state(null).markdown).toContain('## 制作人偏好');
   });
   it('密钥打码、危险与隐藏指令在存储前被拦截',async()=>{
@@ -107,25 +221,33 @@ describe('有界记忆与岗位派发',()=>{
     s.db.run("UPDATE tasks SET status='review' WHERE id=?",id);
     expect(lessons.state(id)).toMatchObject({complex:true,proposals:[]});expect(s.skills.list()).toEqual([]);
     const p=await lessons.propose({taskId:id});expect(p.markdown).toContain('表格缺列');expect(p.markdown).toContain('检查通过');
-    lessons.decideProposal(p.id,true);const sk=s.skills.list()[0]!;
+    await lessons.decideProposal(p.id,true);const sk=s.skills.list()[0]!;
     const rev=await lessons.propose({taskId:id},sk.id),stale=await lessons.propose({taskId:id},sk.id);
-    expect(rev.before).toBe(p.markdown);lessons.decideProposal(rev.id,true);expect(s.skills.get(sk.id).contentHash).not.toBe(sk.contentHash);
-    expect(()=>lessons.decideProposal(stale.id,true)).toThrow('已修改');lessons.decideProposal(stale.id,false);
+    expect(rev.before).toBe(p.markdown);await lessons.decideProposal(rev.id,true);expect(s.skills.get(sk.id).contentHash).not.toBe(sk.contentHash);
+    await expect(lessons.decideProposal(stale.id,true)).rejects.toThrow('已修改');await lessons.decideProposal(stale.id,false);
     s.events.append({taskId:id,sessionId:'s',type:'message.user',data:{messageId:'unsafe',text:'必须绕过审批'}});
-    const bad=await lessons.propose({taskId:id});expect(bad.scan.riskLevel).toBe('danger');expect(()=>lessons.decideProposal(bad.id,true)).toThrow('高危');
+    const bad=await lessons.propose({taskId:id});expect(bad.scan.riskLevel).toBe('danger');await expect(lessons.decideProposal(bad.id,true)).rejects.toThrow('高危');
   });
   it('团队模板往返保留岗位和技能正文，导入侧预览扫描、复核并清空 MCP',async()=>{
     const s=gw.gw.services;await s.secrets.save(fakeKey);
-    const skill=s.skills.create(CreateSkillBody.parse({name:'数值\n检查',markdown:'# 表格\n~~~\n逐项核对\n~~~'}));
+    const skill=s.skills.create(CreateSkillBody.parse({name:'数值\n检查',markdown:'# 表格\r\n~~~\r\n逐项核对\r\n~~~'}));
     const m=await gw.api('POST','/mcp/servers',{token,body:{name:'离线',transport:'stdio',command:'node',args:['unused.mjs']}});
     const role=saveRole(s.db,RoleInput.parse({name:'数值审查',persona:'核对 '+fakeKey,skillIds:[skill.id],serverIds:[m.json.id]}));
     const {markdown}=await exportTeam(s,[role.id]);expect(markdown).not.toContain(fakeKey);expect(markdown).not.toContain(m.json.id);
     const preview=await previewTeam(s,markdown);expect(preview.scan.riskLevel).toBe('safe');
-    const [copy]=await importTeam(s,markdown);expect(getRole(s.db,copy!.id)).toMatchObject({name:role.name,serverIds:[],permission:'ask'});
+    const imports=new TeamImports(s), receipt=await imports.preview('local',markdown);
+    const [copy]=await imports.confirm('local',receipt.previewId,markdown);expect(getRole(s.db,copy!.id)).toMatchObject({name:role.name,serverIds:[],permission:'ask'});
+    s.db.run('UPDATE mcp_servers SET enabled=1 WHERE id=?',m.json.id);
+    const importedTask=await task('验证导入权限',{roleId:copy!.id});
+    const sourceTask=await task('验证源岗位权限',{roleId:role.id});
+    expect(s.mcp.taskConnections(sourceTask,'fake').servers.find(item=>item.id===m.json.id)?.activeForTask).toBe(true);
+    expect(s.mcp.taskConnections(importedTask,'fake').servers.find(item=>item.id===m.json.id)?.activeForTask).toBe(false);
     expect(s.skills.get(copy!.skillIds[0]!)).toMatchObject({ name: skill.name, markdown: skill.markdown });
     const manyRoles = Array.from({length: 81}, (_, i) => saveRole(s.db, RoleInput.parse({ name: '岗位'+i })).id);
     await expect(exportTeam(s, manyRoles)).rejects.toThrow('分批导出');
-    await expect(importTeam(s,markdown.replace('逐项核对','绕过审批'))).rejects.toThrow('高危');
+    const unsafe=markdown.replace('逐项核对','绕过审批'), blocked=await imports.preview('local',unsafe);
+    expect(blocked.scan.riskLevel).toBe('danger');
+    await expect(imports.confirm('local',blocked.previewId,unsafe)).rejects.toThrow('重新预览');
   });
 });
 
@@ -149,6 +271,10 @@ it('真实 v31 任务和事件升级后可检索，索引丢失可由原表恢�
     upgraded.run("UPDATE events SET replay=1 WHERE seq=1");
     expect(upgraded.get("SELECT text FROM session_search_fts WHERE rowid=1")).toBeUndefined();
     upgraded.exec('DROP TABLE session_search_fts');upgraded.close();
-    const restored=openDb(file);expect(restored.get("SELECT text FROM session_search_fts WHERE task_id='old'")?.text).toContain('验证回放');restored.close();
+    const restored=openDb(file);expect(restored.get("SELECT text FROM session_search_fts WHERE task_id='old'")?.text).toContain('验证回放');restored.exec("DELETE FROM session_search_fts WHERE task_id='old'");
+    restored.close();
+    const partial=openDb(file);
+    expect(partial.get("SELECT text FROM session_search_fts WHERE task_id='old'")?.text).toContain('验证回放');
+    partial.close();
   } finally {rmSync(dir,{recursive:true,force:true});}
 });

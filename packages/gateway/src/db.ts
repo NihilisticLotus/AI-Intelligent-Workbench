@@ -1,6 +1,6 @@
 // 数据库薄封装：只依赖 node:sqlite（Node 内置，无需编译原生模块）。
 // 以后如需换成 better-sqlite3，只改这个文件。
-import { memoryIndexSql, memoryMigration, rebuildMemoryIndex } from './memory-schema';
+import { memoryIndexCounts, memoryIndexSql, memoryMigration, rebuildMemoryIndex } from './memory-schema';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
@@ -18,6 +18,8 @@ export interface Db {
   tx<T>(fn: () => T): T;
   /** 只在最外层事务提交后通知；回滚时丢弃，不允许通知异常改变已提交结果。 */
   afterCommit(fn: () => void): void;
+  /** 撤销当前事务或保存点内已执行的文件变更，按登记的逆序执行。 */
+  afterRollback(fn: () => void): void;
   close(): void;
 }
 
@@ -410,6 +412,14 @@ export function openDb(file: string): Db {
   };
   let depth = 0;
   let notifications: (() => void)[] = [];
+  const rollbackActions: (() => void)[] = [];
+  function undoSideEffects(mark: number) {
+    const failures: unknown[] = [];
+    for (const undo of rollbackActions.splice(mark).reverse()) {
+      try { undo(); } catch (error) { failures.push(error); }
+    }
+    if (failures.length) throw new AggregateError(failures, '事务回滚时无法恢复全部技能文件');
+  }
   let publishing: (() => void)[] | null = null;
   function publish(batch: (() => void)[]) {
     if (publishing) { for (const fn of batch) publishing.push(fn); return; }
@@ -430,21 +440,27 @@ export function openDb(file: string): Db {
     all<T>(sql: string, ...params: SqlValue[]) { return stmt(sql).all(...params) as T[]; },
     exec(sql) { raw.exec(sql); },
     afterCommit(fn) { if (depth > 0) notifications.push(fn); else publish([fn]); },
+    afterRollback(fn) {
+      if (!depth) throw new Error('回滚操作必须登记在事务中');
+      rollbackActions.push(fn);
+    },
     tx(fn) {
       // 内层失败只回滚自己的修改与通知，调用方即使捕获错误也不会提交半次操作。
       if (depth > 0) {
         const savepoint = `aic_tx_${depth}`; const mark = notifications.length;
+        const rollbackMark = rollbackActions.length;
         raw.exec(`SAVEPOINT ${savepoint}`); depth++;
         try { const result = fn(); raw.exec(`RELEASE SAVEPOINT ${savepoint}`); return result; }
-        catch (e) { raw.exec(`ROLLBACK TO SAVEPOINT ${savepoint}`); raw.exec(`RELEASE SAVEPOINT ${savepoint}`); notifications.length = mark; throw e; }
+        catch (e) { raw.exec(`ROLLBACK TO SAVEPOINT ${savepoint}`); raw.exec(`RELEASE SAVEPOINT ${savepoint}`); notifications.length = mark; undoSideEffects(rollbackMark); throw e; }
         finally { depth--; }
       }
       raw.exec('BEGIN IMMEDIATE');
       depth = 1;
       let result: ReturnType<typeof fn>;
       try { result = fn(); raw.exec('COMMIT'); }
-      catch (e) { raw.exec('ROLLBACK'); notifications = []; throw e; }
+      catch (e) { raw.exec('ROLLBACK'); notifications = []; undoSideEffects(0); throw e; }
       finally { depth = 0; }
+      rollbackActions.length = 0;
       const committed = notifications; notifications = [];
       publish(committed);
       return result;
@@ -455,6 +471,7 @@ export function openDb(file: string): Db {
     migrate(db);
     try {
       for (const table of ['memory_fts','session_search_fts']) db.exec(`INSERT INTO ${table}(${table}) VALUES('integrity-check')`);
+      if (!db.get<{complete:number}>(memoryIndexCounts)?.complete) throw new Error('全文索引条数与来源记录不一致');
     } catch {
       db.tx(() => {
         db.exec('DROP TABLE IF EXISTS memory_fts; DROP TABLE IF EXISTS session_search_fts;');

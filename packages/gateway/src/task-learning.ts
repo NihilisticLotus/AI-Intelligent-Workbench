@@ -20,12 +20,18 @@ const decision=/决定|约定|统一|必须|采用|铁律|规范|验收|确认|�
 export async function prepareSuggestions(memory:LongMemory,taskId:string,summary='') {
   const rows=recent(memory.db,taskId);
   const lines=[...rows.flatMap(r=>r.type==='tool.end' && r.ok===0 ? ['工具失败：'+(r.title||'执行工具')+' '+r.text] : r.text.split(/[\n。]/)),...summary.split(/[\n。]/)];
+  const project = memory.db.get<{project_id:string}>('SELECT project_id FROM tasks WHERE id=?',taskId);
+  const existing = new Set(project ? memory.active(project.project_id).map(entry=>entry.contentHash) : []);
+  for (const row of memory.db.all<{content_hash:string}>('SELECT content_hash FROM memory_suggestions WHERE task_id=?',taskId)) existing.add(row.content_hash);
   const drafts:MemoryInput[]=[];
   const clean=await memory.historyCleaner(taskId);
-  for (const raw of [...new Set(lines.map(compact))].reverse()) {
+  for (const raw of [...new Set(lines)].reverse()) {
     if (drafts.length>=6) break;
     if (!raw || (!pitfall.test(raw)&&!decision.test(raw))) continue;
-    const content=await clean(raw);
+    const content=compact(await clean(raw));
+    const hash=hashText(content);
+    if (!content || existing.has(hash)) continue;
+    existing.add(hash);
     drafts.push({title:content.slice(0,32),content,category:pitfall.test(content)?'pitfall_tool':'project_rule'});
   }
   return ()=>{
@@ -70,15 +76,19 @@ export class TaskLessons {
     if ('taskId' in source) {
       const task=this.db.get<{title:string}>('SELECT title FROM tasks WHERE id=?',source.taskId);
       if (!task) throw Errors.notFound('任务不存在');
-      name=task.title.slice(0,70)+'复盘';
+      const clean=await this.memory.historyCleaner(source.taskId);
+      name=(await clean(task.title)).slice(0,70)+'复盘';
       const rows=recent(this.db,source.taskId);
+      for (const row of rows) {
+        row.title=await clean(row.title);
+        row.text=await clean(row.text);
+      }
       const successes=rows.filter(r=>r.type==='tool.end' && r.ok).map(r=>compact(r.title+' '+r.text));
       const failures=rows.filter(r=>r.type==='tool.end' && !r.ok).map(r=>compact(r.title+' '+r.text));
       const decisions=rows.flatMap(r=>r.type==='tool.end'?[]:r.text.split(/[。\n]/)).filter(s=>decision.test(s)||pitfall.test(s)).map(compact);
       const section=(lines:string[],fallback:string)=>[...new Set(lines.filter(Boolean))].slice(-12).map((s,i)=>(i+1)+'. '+s).join('\n')||fallback;
       body='## 成功步骤\n'+section(successes,'尚无成功工具记录，请在复用前补充验证。')+'\n\n## 避坑与复核\n'+section(failures,'没有记录到工具失败。')+'\n\n## 决策与验收\n'+section(decisions,'沿用任务验收要求。');
-      const clean=await this.memory.historyCleaner(source.taskId);
-      name=await clean(name);body=await clean(body);
+
     } else {
       const m=this.memory.get(source.memoryId);
       if (m.category!=='reusable_playbook' || m.archivedAt!==null) throw Errors.badRequest('只能把有效的可复用套路提炼为技能');
@@ -87,17 +97,23 @@ export class TaskLessons {
       if (pending) return this.proposal(pending.id);
       name=m.title; body=m.content;
     }
-    const redact=await redactorFor(this.memory.secrets,[name,body,target?.markdown].join('\n'));
+    const redact=await redactorFor(this.memory.secrets,[name,body,target?.name,target?.markdown].join('\n'));
     name=redact.text(name);
     const before=redact.text(target?.markdown??'');
     const markdown=redact.text((target?before+'\n\n':'# '+name+'\n\n')+body);
     const scan=this.skills.scanContent({markdown,skillId:targetId,extraFiles:[]});
     const id=newId('proposal');
     this.db.run(`INSERT INTO skill_proposals(id,task_id,memory_id,target_id,base_hash,name,before_text,markdown,scan_json) VALUES(?,?,?,?,?,?,?,?,?)`,
-      id,'taskId' in source?source.taskId:null,'memoryId' in source?source.memoryId:null,targetId??null,target?.contentHash??null,target?.name??name,before,markdown,JSON.stringify(scan));
+      id,'taskId' in source?source.taskId:null,'memoryId' in source?source.memoryId:null,targetId??null,target?.contentHash??null,target?redact.text(target.name):name,before,markdown,JSON.stringify(scan));
     return this.proposal(id);
   }
-  decideProposal(id:string,accept:boolean) {
+  async decideProposal(id:string,accept:boolean) {
+    if (accept) {
+      const draft = this.proposal(id);
+      const fields = [draft.name, draft.markdown];
+      const redact = await redactorFor(this.memory.secrets, fields.join('\n'));
+      if (fields.some(field => redact.text(field) !== field)) throw Errors.conflict('草稿需要重新脱敏，请丢弃后重新提炼');
+    }
     return this.db.tx(()=>{
       const p=this.proposal(id);
       if (p.status!=='draft') throw Errors.conflict('这条草稿已处理');

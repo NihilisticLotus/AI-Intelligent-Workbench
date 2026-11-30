@@ -10,6 +10,15 @@ export const memoryIndexSql = `
   CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(title,content,tokenize='trigram');
   CREATE VIRTUAL TABLE IF NOT EXISTS session_search_fts USING fts5(task_id UNINDEXED, text,tokenize='trigram');
 `;
+/** FTS 自检只验证内部结构。部分还原后的索引可能自洽，但缺少来源记录。 */
+export const memoryIndexCounts = `
+  SELECT (SELECT count(*) FROM memory_fts) = (SELECT count(*) FROM memory_entries WHERE archived_at IS NULL)
+    AND (SELECT count(*) FROM session_search_fts) = (
+      (SELECT count(*) FROM tasks) + (SELECT count(*) FROM handoffs)
+      + (SELECT count(*) FROM independent_checkpoints c JOIN sessions s ON s.id=c.session_id)
+      + (SELECT count(*) FROM events WHERE replay=0 AND task_id IS NOT NULL AND type IN (${eventTypes}))
+    ) AS complete
+`;
 export const rebuildMemoryIndex = `
   DELETE FROM memory_fts;
   INSERT INTO memory_fts(rowid,title,content) SELECT rowid,title,content FROM memory_entries WHERE archived_at IS NULL;

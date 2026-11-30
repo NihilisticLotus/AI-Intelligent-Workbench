@@ -196,3 +196,4 @@
 | [ISSUE-0188](ISSUE-0188-web-markdown-handoff-and-draft-fixes.md) | 网页 Markdown 远程图片外联、待交接丢失思考强度与多处状态同步隐患 | fixed | bug | 2026-11-26 | 2026-11-26 |
 | [ISSUE-0189](ISSUE-0189-lan-rejection-mobile-notice.md) | 远程敏感操作被电脑拒绝或超时后手机端主文案误导且缺少当前视口提示 | fixed | bug | 2026-11-29 | 2026-11-29 |
 | [ISSUE-0190](ISSUE-0190-workspace-prep-error-classification.md) | 非 Git 项目准备工作副本遇文件系统错误时报错过于笼统且无诊断日志 | fixed | bug | 2026-11-29 | 2026-11-29 |
+| [ISSUE-0191](ISSUE-0191-role-memory-and-team-review.md) | 岗位并发派发、会话记忆恢复、技能采纳回滚与团队模板重复确认 | fixed | bug | 2026-11-30 | 2026-11-30 |

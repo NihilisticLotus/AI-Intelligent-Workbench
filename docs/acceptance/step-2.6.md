@@ -81,3 +81,5 @@ node node_modules/tsx/dist/cli.mjs scripts/dev/verify-room.mts
 - `npm test`，适配器 121 项通过、5 项跳过，Gateway 948 项通过，协议 79 项通过，网页 214 项通过。合计 **1,362 项通过、5 项跳过**，退出码 0。跳过项均为需要真实账号的 Agent 冒烟测试。
 
 本次复审通过，问题与修复见 [ISSUE-0192](../issues/ISSUE-0192-room-review-and-side-chat.md)。
+
+复审范围为 `2f7463a..81292da`，代码、定向用例和本次浏览器截图对应[修复提交 81292da](https://github.com/NihilisticLotus/AI-Intelligent-Workbench/commit/81292daf7ac46ba933df1e32608db07ab619787c)。

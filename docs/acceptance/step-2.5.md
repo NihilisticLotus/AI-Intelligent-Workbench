@@ -84,3 +84,5 @@ Vite 提示主 JavaScript 包超过默认 500 kB 警戒值。
 | `npm run build` | Vite 输出 `466 modules transformed`、`built in 219ms`，退出码 0。主 JavaScript 包 994.86 kB，触发默认 500 kB 体积提示 |
 
 本次新增 10 项自动化回归。5 项跳过用例均需真实 Agent。本轮模型费用为零，npm 依赖和锁文件没有改动。磁盘回滚用例模拟 SQLite 登记失败；手机尺寸使用真实浏览器模拟视口，局域网鉴权使用回环别名网卡夹具。
+
+本轮代码验收范围为基线 `8d1a1f2` 至[修复提交 ded4a66](https://github.com/NihilisticLotus/AI-Intelligent-Workbench/commit/ded4a66b1f838e14c8db092609d864119933489e)。

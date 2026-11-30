@@ -29,6 +29,7 @@ export const AgentKind = z.enum(['fake', 'claude', 'codex', 'codebuddy', 'zcode'
 export type AgentKind = z.infer<typeof AgentKind>;
 
 export * from './rooms';
+export * from './diff-comments';
 
 export const PermissionLevel = z.enum(['readonly', 'ask', 'workspace', 'full']);
 export type PermissionLevel = z.infer<typeof PermissionLevel>;

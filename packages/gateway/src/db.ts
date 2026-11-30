@@ -404,6 +404,25 @@ const MIGRATIONS: string[] = [
    CREATE INDEX room_children ON task_links(round_id);
    CREATE TABLE side_threads(id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE, entry TEXT NOT NULL);
    CREATE INDEX side_history ON side_threads(task_id);`,
+  // v34：工作副本 Diff 行级评审意见（锚定文件、行号与补丁指纹，支持交回原岗位修订及文件再变更过时识别）。
+  `CREATE TABLE diff_comments (
+     id TEXT PRIMARY KEY,
+     task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+     file_path TEXT NOT NULL,
+     side TEXT NOT NULL CHECK(side IN ('new','old')),
+     old_line INTEGER,
+     new_line INTEGER,
+     line_kind TEXT NOT NULL CHECK(line_kind IN ('add','remove','context')),
+     line_text TEXT NOT NULL,
+     patch_hash TEXT NOT NULL,
+     body TEXT NOT NULL,
+     status TEXT NOT NULL CHECK(status IN ('draft','sent','resolved')) DEFAULT 'draft',
+     sent_at INTEGER,
+     sent_message_id TEXT,
+     created_at INTEGER NOT NULL,
+     updated_at INTEGER NOT NULL
+   );
+   CREATE INDEX idx_diff_comments_task ON diff_comments(task_id, file_path, created_at);`,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

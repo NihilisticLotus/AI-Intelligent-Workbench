@@ -20,6 +20,7 @@ import { monitorRoutes } from './monitor';
 import { mcpRoutes } from './mcp';
 import { learningRoutes } from './learning';
 import { roomRoutes } from './rooms';
+import { diffCommentRoutes } from './diff-comments';
 import { skillRoutes } from './skills';
 import { staticHandler } from './static';
 import { historyRoutes } from './history';
@@ -142,6 +143,7 @@ export function createApp(s: Services, opts: { webDist: string }) {
   app.route(API_BASE, mcpRoutes(s));
   app.route(API_BASE, skillRoutes(s));
   app.route(API_BASE, roomRoutes(s));
+  app.route(API_BASE, diffCommentRoutes(s));
   app.route(API_BASE+'/learning',learningRoutes(s));
 
   // 没有匹配的 API：统一 404 ApiError；其他路径交给静态网页

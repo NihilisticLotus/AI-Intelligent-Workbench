@@ -20,6 +20,8 @@ import { discardSessionDrafts } from './drafts';
 import { createFlusher } from './flush';
 import { authenticatedStartup } from '../api/credentials';
 import { announce, navigate, routeStore } from './ui';
+import { setPref } from './prefs';
+import { requestFocusApproval } from '../components/focus';
 import { isLanHostname, isRemoteAccess, pairCodeFromHash, updateAccessPrompts, type AccessPrompt } from '../lib/lan-access';
 
 export type BootState = 'loading' | 'unpaired' | 'ready' | 'error';
@@ -53,6 +55,7 @@ export const useRemoteAccess = () => useApp((s) => isRemoteAccess(s.hello));
 export const accessPromptStore = createStore<AccessPrompt[]>([]);
 export const lanSuspendedSeq = createStore(0);
 export const pairingUsedSeq = createStore(0);
+export const attentionVersion = createStore(0);
 export const dismissAccessPrompt = (id: string) => accessPromptStore.set((items) => items.filter(({ request }) => request.id !== id));
 const set = (fn: (s: AppState) => AppState) => appStore.set(fn);
 
@@ -104,11 +107,40 @@ function sideEffects(before: AppState, batch: EventEnvelope[]) {
     }
     if (ev.type === 'approval.requested' && !before.approvals[ev.data.approval.id] && ev.data.approval.status === 'pending') {
       const a = ev.data.approval;
+      const taskTitle = appStore.get().tasks[a.taskId]?.title;
       announce(`新审批：${a.title}`);
+      attentionVersion.set((v) => v + 1);
       void platform.notify({
-        title: '有审批等你处理', body: a.title, tag: a.id,
-        onClick: () => navigate({ page: 'task', taskId: a.taskId }),
+        title: taskTitle ? `有审批等你处理 · ${taskTitle}` : '有审批等你处理',
+        body: a.title,
+        tag: a.id,
+        onClick: () => {
+          setPref('workView', 'chat');
+          navigate({ page: 'task', taskId: a.taskId });
+          requestFocusApproval(a.id);
+        },
       });
+    }
+    if (ev.type === 'approval.resolved') {
+      attentionVersion.set((v) => v + 1);
+    }
+    if (ev.type === 'session.notice' && ev.taskId && ev.data.text.startsWith('待你决定：')) {
+      const targetTaskId = ev.taskId;
+      const taskTitle = appStore.get().tasks[targetTaskId]?.title;
+      announce(ev.data.text);
+      attentionVersion.set((v) => v + 1);
+      void platform.notify({
+        title: taskTitle ? `岗位需要你决定 · ${taskTitle}` : '岗位需要你决定',
+        body: ev.data.text.replace(/^待你决定：/, ''),
+        tag: `room-q-${targetTaskId}-${ev.seq}`,
+        onClick: () => {
+          setPref('workView', 'chat');
+          navigate({ page: 'task', taskId: targetTaskId });
+        },
+      });
+    }
+    if (ev.type === 'task.updated' && ev.taskId && appStore.get().tasks[ev.taskId]?.roomId === ev.taskId) {
+      attentionVersion.set((v) => v + 1);
     }
     if (ev.type === 'message.done') announce('消息完成');
     // 1.2：登录完成后刷新账号列表（登录状态变了）；Agent 状态变化时已经拉过的账号列表也刷新一次

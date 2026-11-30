@@ -26,6 +26,8 @@ import {
   ImportLocalSkillsResult, SkillDetail, SkillLocalScanResult, SkillScanReport, SkillSummary, TaskSkillsState,
   type CreateSkillBody, type ImportLocalSkillsBody, type PatchSkillBody, type PutTaskSkillOverridesBody,
   type ScanLocalSkillsBody, type ScanSkillContentBody,
+  AttentionSummary, DiffComment, DiffCommentList, SendDiffCommentsResult,
+  type CreateDiffCommentBody, type PatchDiffCommentBody, type SendDiffCommentsBody,
 } from '@aic/protocol';
 
 /** 客户端自己产生的错误码（网络断开、超时等），不在服务端协议里 */
@@ -406,4 +408,20 @@ export class HttpClient {
     return this.request('POST', `/tasks/${encodeURIComponent(id)}/independent/checkpoint`, { body, parse: IndependentTaskState });
   }
   independentApproval(id: string, toolId: string) { return this.request('GET', `/tasks/${encodeURIComponent(id)}/independent/approvals/${encodeURIComponent(toolId)}`, { parse: IndependentApprovalDetail }); }
+  attention() { return this.request('GET', '/attention', { parse: AttentionSummary }); }
+  listDiffComments(taskId: string, path?: string) {
+    return this.request('GET', `/tasks/${encodeURIComponent(taskId)}/diff-comments`, { query: path ? { path } : undefined, parse: DiffCommentList });
+  }
+  createDiffComment(taskId: string, body: CreateDiffCommentBody) {
+    return this.request('POST', `/tasks/${encodeURIComponent(taskId)}/diff-comments`, { body, parse: DiffComment });
+  }
+  patchDiffComment(taskId: string, commentId: string, body: PatchDiffCommentBody) {
+    return this.request('PATCH', `/tasks/${encodeURIComponent(taskId)}/diff-comments/${encodeURIComponent(commentId)}`, { body, parse: DiffComment });
+  }
+  deleteDiffComment(taskId: string, commentId: string) {
+    return this.request('DELETE', `/tasks/${encodeURIComponent(taskId)}/diff-comments/${encodeURIComponent(commentId)}`, { parse: oneOf(OkResult) });
+  }
+  sendDiffComments(taskId: string, body: SendDiffCommentsBody = { includeOutdated: false }) {
+    return this.request('POST', `/tasks/${encodeURIComponent(taskId)}/diff-comments/send`, { body, parse: SendDiffCommentsResult });
+  }
 }

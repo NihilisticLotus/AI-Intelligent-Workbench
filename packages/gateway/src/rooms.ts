@@ -130,6 +130,13 @@ class RoomRound {
     this.s.db.run('UPDATE room_rounds SET posts=? WHERE id=?',JSON.stringify(this.posts),this.id);
     if (questionText) {
       this.s.tasks.roomStatus(taskId,'paused');
+      const roleName=this.room.members.find(m=>m.id===roleId)?.name??'岗位';
+      this.s.events.append({
+        type:'session.notice',
+        taskId:this.room.taskId,
+        sessionId:null,
+        data:{level:'warn',text:`待你决定：${roleName} 请示 — ${questionText.slice(0,200)}`},
+      });
       throw Errors.invalidState('岗位需要制作人决定：'+questionText);
     }
     // 固定名单会审与最终汇总有明确终点；只有自动拆出的工作计入无进展熔断。

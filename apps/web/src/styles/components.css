@@ -291,6 +291,34 @@
 .diff-table code { white-space: pre; font: inherit; }
 .diff-add { background: var(--diff-add); } .diff-remove { background: var(--diff-del); }
 .diff-header, .diff-note { opacity: .7; }
+.diff-add-col { width: 26px; text-align: center; padding: 0 2px !important; }
+.diff-add-btn { width: 20px; height: 20px; border-radius: 4px; border: 1px solid var(--line); background: var(--bg-2); color: inherit; cursor: pointer; font: 12px/1 var(--font-code); opacity: .7; }
+.diff-add-btn:hover, .diff-add-btn:focus-visible { opacity: 1; border-color: var(--accent); color: var(--accent); }
+.diff-table tr.diff-comment-row td { padding: 6px 10px !important; background: var(--bg-1); white-space: normal; text-align: left; width: auto; opacity: 1; user-select: text; }
+.diff-comment-composer, .diff-comment-card { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg-2); font-family: var(--font-sans); font-size: 12px; line-height: 1.5; }
+.diff-comment-card.is-outdated { border-color: var(--attn); background: var(--attn-weak); }
+.diff-comment-card.is-resolved { opacity: .68; }
+.diff-comment-composer textarea, .diff-comment-edit textarea { width: 100%; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg-1); color: inherit; font: inherit; resize: vertical; }
+.diff-comment-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 11px; }
+.diff-comment-badge { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 999px; font-size: 11px; background: var(--bg-3); }
+.diff-comment-badge.status-draft { background: var(--accent-weak, var(--bg-3)); color: var(--accent); }
+.diff-comment-badge.status-sent { color: var(--ok); }
+.diff-comment-badge.is-stale { background: var(--attn-weak); color: var(--attn); border: 1px solid var(--attn); }
+.diff-comment-body { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.diff-comment-stale-note { margin: 0; font-size: 11px; color: var(--attn); }
+.diff-comment-quote { display: block; padding: 4px 6px; border-radius: 4px; background: var(--bg-1); font: 11px/1.4 var(--font-code); overflow-x: auto; white-space: pre-wrap; }
+.diff-comment-actions { display: flex; justify-content: flex-end; gap: 6px; }
+.diff-feedback-bar { display: flex; flex-direction: column; gap: 8px; padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--bg-2); }
+.diff-feedback-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; font-size: 12px; }
+.diff-feedback-note { width: 100%; font-size: 12px; }
+.diff-feedback-stale-confirm { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 8px; border-radius: 6px; border: 1px solid var(--attn); background: var(--attn-weak); font-size: 12px; }
+.diff-unanchored { display: flex; flex-direction: column; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--line); }
+.diff-unanchored h3 { margin: 0; font-size: 12px; opacity: .8; }
+.attention-list { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.attention-item { display: flex; flex-direction: column; gap: 6px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg-2); }
+.attention-item-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 12px; }
+.attention-item p { margin: 0; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.attention-item .btn { align-self: flex-start; }
 .changes-actions { margin-top: auto; padding: 16px; border-top: 1px solid var(--line); }
 .workspace-actions { margin-top: auto; }
 .workspace-actions > p, .workspace-actions > div[role="alert"] { margin: 12px 16px; overflow-wrap: anywhere; }

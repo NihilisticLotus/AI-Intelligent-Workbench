@@ -87,7 +87,7 @@ export function SideChatButton({task}:{task:Task}) {
     window.addEventListener('aic-open-side',show);window.addEventListener('keydown',key);
     return()=>{window.removeEventListener('aic-open-side',show);window.removeEventListener('keydown',key);};
   },[task.id]);
-  return <><button type="button" className="btn" title="侧边聊天 Ctrl+/" aria-expanded={open} onClick={()=>openSideChat(task.id)}>{state.busy?'侧聊（回答中…）':'侧聊'}</button>
+  return <><button type="button" className="btn" aria-label="侧聊" title="侧边聊天 Ctrl+/" aria-expanded={open} onClick={()=>openSideChat(task.id)}>{state.busy?'侧聊（回答中…）':'侧聊'}</button>
     {open&&<SideDrawer task={task} state={state} close={()=>setOpen(false)}/>}</>;
 }
 function SideDrawer({task,state,close}:{task:Task;state:SideChatTaskState;close:()=>void}) {

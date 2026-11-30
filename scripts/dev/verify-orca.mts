@@ -1,0 +1,256 @@
+// Orca 第一批合入能力离线浏览器实操验收脚本（临时 Git 仓库 + 临时 Gateway + 隔离 Edge 配置，零付费调用）。
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { RoleInput } from '../../packages/protocol/src/index';
+import { saveRole } from '../../packages/gateway/src/roles';
+import { MemorySecretStore } from '../../packages/gateway/src/secrets';
+import { startLanGateway } from '../../packages/gateway/test/fixtures/lan-gateway';
+
+const root = mkdtempSync(path.join(tmpdir(), 'aic-orca-browser-'));
+const assetsDir = process.env.AIC_ORCA_ASSETS_DIR || path.join(root, 'shots');
+mkdirSync(assetsDir, { recursive: true });
+const browser = process.env.AIC_TEST_BROWSER
+  || ['C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', 'C:/Program Files/Google/Chrome/Application/chrome.exe'].find(existsSync);
+if (!browser) throw Error('请用 AIC_TEST_BROWSER 指定本机 Chromium 浏览器');
+
+const projectDir = path.join(root, 'project');
+const profile = path.join(root, 'browser');
+mkdirSync(projectDir);
+const gitEnv = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null' };
+const git = (args: string[]) => execFileSync('git', args, { cwd: projectDir, env: gitEnv, stdio: 'pipe', windowsHide: true });
+git(['init', '-b', 'main']);
+writeFileSync(path.join(projectDir, 'jump.txt'), 'gravity = 9.8\njumpSpeed = 10\n');
+git(['add', 'jump.txt']);
+git(['-c', 'user.name=验收', '-c', 'user.email=fixture@example.invalid', 'commit', '-m', '初始曲线']);
+
+const t = await startLanGateway(
+  { webDist: path.resolve(import.meta.dirname, '../../apps/web/dist'), secretStore: new MemorySecretStore() },
+  path.join(root, 'gateway'),
+);
+const s = t.gw.services;
+const project = s.projects.create({ name: '跳跃手感离线项目', path: projectDir });
+const leadRole = saveRole(s.db, RoleInput.parse({ name: '主策', permission: 'ask', model: 'demo-fast' }));
+const numRole = saveRole(s.db, RoleInput.parse({ name: '数值设计', permission: 'ask', model: 'demo-fast' }));
+
+const edge = spawn(
+  browser,
+  ['--headless=new', '--no-first-run', '--disable-sync', '--disable-background-networking', '--disable-gpu', '--remote-debugging-port=0', '--user-data-dir=' + profile, 'about:blank'],
+  { windowsHide: true, stdio: 'ignore' },
+);
+
+let socket: WebSocket | undefined;
+let diagnose: () => Promise<string> = async () => '';
+
+async function until<T>(test: () => Promise<T> | T, label: string, timeoutMs = 30000) {
+  const deadline = Date.now() + timeoutMs;
+  do {
+    const value = await test();
+    if (value) return value;
+    await delay(100);
+  } while (Date.now() < deadline);
+  throw Error('等待超时：' + label + ' ' + await diagnose());
+}
+
+try {
+  const portFile = path.join(profile, 'DevToolsActivePort');
+  await until(() => existsSync(portFile), '浏览器启动');
+  const debug = 'http://127.0.0.1:' + readFileSync(portFile, 'utf8').split(/\r?\n/)[0];
+  const tab = await (await fetch(debug + '/json/new?about:blank', { method: 'PUT' })).json();
+  const ws = (socket = new WebSocket(tab.webSocketDebuggerUrl));
+  await new Promise<void>((resolve, reject) => {
+    ws.onopen = () => resolve();
+    ws.onerror = () => reject(Error('浏览器连接失败'));
+  });
+  let seq = 0;
+  const pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
+  const errors: string[] = [];
+  ws.onmessage = (event) => {
+    const msg = JSON.parse(String(event.data));
+    const p = pending.get(msg.id);
+    if (p) {
+      pending.delete(msg.id);
+      if (msg.error) p.reject(Error(msg.error.message));
+      else p.resolve(msg.result);
+    }
+    if (msg.method === 'Runtime.exceptionThrown') errors.push(msg.params.exceptionDetails.text);
+  };
+  const send = (method: string, params: object = {}) =>
+    new Promise<any>((resolve, reject) => {
+      pending.set(++seq, { resolve, reject });
+      ws.send(JSON.stringify({ method, params, id: seq }));
+    });
+  async function evaluate(expression: string) {
+    const r = await send('Runtime.evaluate', { expression, returnByValue: true });
+    if (r.exceptionDetails) throw Error(r.exceptionDetails.exception?.description);
+    return r.result.value;
+  }
+  const view = '(Array.from(document.querySelectorAll("dialog[open]")).at(-1)||document)';
+  diagnose = async () => String(await evaluate(`JSON.stringify({hash:location.hash,text:(${view}.innerText??'').slice(0,500)})`));
+  const button = (label: string) =>
+    `Array.from(${view}.querySelectorAll('button')).find(x=>x.getClientRects().length&&!x.disabled&&(x.innerText.trim()===${JSON.stringify(label)}||x.getAttribute('aria-label')===${JSON.stringify(label)}))`;
+  const buttonIncludes = (part: string) =>
+    `Array.from(${view}.querySelectorAll('button')).find(x=>x.getClientRects().length&&!x.disabled&&x.innerText.includes(${JSON.stringify(part)}))`;
+  async function click(selector: string) {
+    const point = await until(
+      () =>
+        evaluate(
+          `(()=>{const el=${selector};if(!el)return null;el.scrollIntoView({block:'nearest'});const r=el.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;return el.contains(document.elementFromPoint(x,y))?{x,y}:null})()`,
+        ),
+      selector,
+    );
+    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
+    for (const type of ['mousePressed', 'mouseReleased']) {
+      await send('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 });
+    }
+  }
+  const press = (label: string) => click(button(label));
+  async function type(selector: string, value: string) {
+    await until(async () => {
+      await click(selector);
+      return evaluate('document.activeElement===(' + selector + ')');
+    }, '输入焦点 ' + selector);
+    await send('Input.insertText', { text: value });
+  }
+  const element = (selector: string) => 'document.querySelector(' + JSON.stringify(selector) + ')';
+  const check = (expression: string) => until(() => evaluate('!!(' + expression + ')'), expression);
+  const size = (width: number, height: number) => send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: width < 600 });
+  const shot = async (name: string) => {
+    const r = await send('Page.captureScreenshot', { format: 'png' });
+    const out = path.join(root, name + '.png');
+    writeFileSync(out, Buffer.from(r.data, 'base64'));
+    copyFileSync(out, path.join(assetsDir, name + '.png'));
+  };
+
+  await send('Runtime.enable');
+  await send('Page.enable');
+  await size(1380, 900);
+  s.auth.newPairingCode();
+  await send('Page.navigate', { url: 'http://127.0.0.1:' + t.port + '/#pair=' + encodeURIComponent(t.code()) });
+  await check("document.querySelector('.app')");
+
+  // 1. 创建讨论室并点名「数值设计」生成子任务
+  await evaluate('location.hash="#/new"');
+  await press('新建讨论室');
+  await check(view + '.querySelectorAll("fieldset input").length===2');
+  await type(element('#room-title'), '跳跃参数修订会审');
+  for (let i = 0; i < 2; i++) {
+    const cb = view + '.querySelectorAll("fieldset input")[' + i + ']';
+    await until(async () => {
+      if (await evaluate(cb + '?.checked')) return true;
+      await click(cb);
+      await delay(120);
+      return evaluate(cb + '?.checked');
+    }, '选中岗位 ' + i);
+  }
+  await press('创建讨论室');
+  await check("document.querySelector('.room-options select')");
+  await evaluate(`(()=>{const sel=document.querySelector('.room-options select');sel.value='mention';sel.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  await check("document.querySelectorAll('.room-options select').length===2");
+  await evaluate(`(()=>{const sel=document.querySelectorAll('.room-options select')[1];sel.value=${JSON.stringify(numRole.id)};sel.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  await type(element('#prompt'), '请调整跳跃初速度并给出改动');
+  await press('发送');
+  await check("document.querySelector('.room-round')?.innerText.includes('已完成')");
+
+  // 在子任务独立 Git worktree 中制造真实文件改动
+  const childId = s.db.get<{ task_id: string }>('SELECT task_id FROM task_links LIMIT 1')!.task_id;
+  const childWorktree = s.tasks.get(childId).workspace!.path!;
+  writeFileSync(path.join(childWorktree, 'jump.txt'), 'gravity = 9.8\njumpSpeed = 12\n');
+  await s.tasks.refreshChanges(childId);
+
+  // 2. 从讨论室「子任务进度」直接点击「查看改动」进入子任务 Diff 面板
+  await click(element('.room-round summary'));
+  await check("document.body.innerText.includes('查看改动')");
+  await click(button('查看改动'));
+  await check("document.querySelector('.diff-table')?.innerText.includes('jumpSpeed = 12')");
+
+  // 3. 在改动行（新行 2）添加行级意见并保存
+  await click(`document.querySelector('button[aria-label="在第 2 行添加意见"]')`);
+  await type(element('#diff-comment-input'), '起跳初速度偏低，改成 15 再测手感');
+  await press('保存意见');
+  await check("document.querySelector('.diff-comment-card')?.innerText.includes('起跳初速度偏低，改成 15 再测手感')");
+  await shot('diff-comment-inline');
+
+  // 4. 一键「交回「数值设计」修订」，并在子任务审批后完成修订回合
+  let approvedCount = 0;
+  const offApprove = s.events.bus.on((ev) => {
+    if (ev.type === 'approval.requested' && ev.taskId === childId && ev.data.approval.status === 'pending') {
+      const allow = ev.data.approval.options.find((o) => o.kind === 'allow_once');
+      if (allow) {
+        approvedCount++;
+        queueMicrotask(() => { void s.tasks.approve(ev.data.approval.id, allow.id, undefined, 'local-browser-test'); });
+      }
+    }
+  });
+  try {
+    await click(buttonIncludes('交回「数值设计」修订'));
+    await check("document.querySelector('.diff-comment-badge.status-sent')?.innerText.includes('已交回修订')");
+    await s.tasks.idle();
+    assert.ok(approvedCount > 0, '子任务修订应触发并经过审批');
+  } finally {
+    offApprove();
+  }
+  const userMsgs = s.events.read({ taskId: childId, after: 0, limit: 300 }).filter((e) => e.type === 'message.user');
+  assert.ok(userMsgs.some((e) => e.type === 'message.user' && e.data.text.includes('起跳初速度偏低，改成 15 再测手感')), '反馈应精准送达原子任务');
+
+  // 5. 边界验收：再写一条草稿意见，随后文件再次变化 -> 刷新 Diff 看到明确「文件已变更，原行位置可能已偏移」提示与默认拦截
+  await click(`document.querySelector('button[aria-label="在第 1 行添加意见"]')`);
+  await type(element('#diff-comment-input'), '重力系数微调到 10.2');
+  await press('保存意见');
+  await check("document.body.innerText.includes('重力系数微调到 10.2')");
+
+  writeFileSync(path.join(childWorktree, 'jump.txt'), 'gravity = 11.5\njumpSpeed = 15\nairControl = 0.8\n');
+  await s.tasks.refreshChanges(childId);
+  await press('刷新');
+  await check("document.body.innerText.includes('文件已变更，原行位置可能已偏移')");
+  await click(buttonIncludes('交回「数值设计」修订'));
+  await check("document.body.innerText.includes('仍发送旧意见')");
+  await shot('diff-comment-outdated');
+
+  // 6. 看板多工作树视图：显示岗位名与讨论室子任务标签 + 查看改动入口
+  await press('看板');
+  await check("document.querySelector('.board-scroll')?.innerText.includes('岗位：数值设计')");
+  await check("document.querySelector('.board-scroll')?.innerText.includes('讨论室子任务')");
+  await evaluate(`(()=>{const el=document.querySelector('.board-scroll');if(el)el.scrollLeft=el.scrollWidth;})()`);
+  await delay(150);
+  await shot('board-roles');
+
+  // 7. 离开提醒 / 「等你处理」聚合验证：注入一条讨论室岗位请示，确认徽标更新、点击回到讨论室现场
+  const roomId = s.db.get<{ task_id: string }>('SELECT task_id FROM rooms LIMIT 1')!.task_id;
+  s.db.run(
+    "INSERT INTO room_rounds(id,room_id,text,mode,state,note,posts) VALUES(?,?,?,'lead','paused',?,?)",
+    'round_q_demo',
+    roomId,
+    '确认二段跳手感方向',
+    '岗位需要制作人决定：偏向硬核精准还是爽快连跳？',
+    JSON.stringify([{ taskId: childId, roleId: numRole.id, text: '偏向硬核精准还是爽快连跳？', kind: 'question', files: [] }]),
+  );
+  s.events.append({
+    type: 'session.notice',
+    taskId: roomId,
+    sessionId: null,
+    data: { level: 'warn', text: '待你决定：数值设计 请示 — 偏向硬核精准还是爽快连跳？' },
+  });
+  await check("document.querySelector('.sidebar .sb-item.attn .badge')?.innerText.trim()==='1'");
+  await click(`document.querySelector('.sidebar .sb-item.attn')`);
+  await check("document.querySelector('.room-history')?.innerText.includes('偏向硬核精准还是爽快连跳？')");
+
+  // 8. 390×844 手机窄屏深色检查（无横向溢出、0 控制台异常）
+  await size(390, 844);
+  await delay(200);
+  const closeSide = await evaluate(`!!document.querySelector('.side button[aria-label="收起右侧面板"]')`);
+  if (closeSide) await click(`document.querySelector('.side button[aria-label="收起右侧面板"]')`);
+  await delay(200);
+  const overflowDark = await evaluate('document.documentElement.scrollWidth <= window.innerWidth + 1');
+  assert.equal(overflowDark, true, '390 窄屏深色模式不应横向溢出');
+  await shot('mobile-390-dark');
+  assert.deepEqual(errors, [], '浏览器运行期间不应出现未捕获异常');
+  console.log('ORCA_BROWSER_OK', JSON.stringify({ assetsDir, approvedCount, projectId: project.id, leadRole: leadRole.id, numRole: numRole.id }));
+} finally {
+  socket?.close();
+  edge.kill();
+  await t.stop();
+}

@@ -12,6 +12,6 @@ export function openDetail(section: DetailSection) {
 }
 
 export const changeFocus = createStore<{taskId: string; path: string} | null>(null);
-export function openChanges(taskId: string, path: string) {
+export function openChanges(taskId: string, path = '') {
   changeFocus.set(() => ({ taskId, path })); setPref('sideTab', 'diff'); setPref('sideOpen', true);
 }

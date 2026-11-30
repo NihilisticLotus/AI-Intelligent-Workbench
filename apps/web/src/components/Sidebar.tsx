@@ -1,10 +1,10 @@
 // 侧栏：品牌、新建任务、等你处理、搜索、导航、项目 / 分组列表、连接状态与主题切换。
-import { useMemo, useState, type DragEvent } from 'react';
-import { FeatureKey, type Group, type Project, type Task } from '@aic/protocol';
+import { useEffect, useMemo, useState, type DragEvent } from 'react';
+import { FeatureKey, type AttentionItem, type AttentionSummary, type Group, type Project, type Task } from '@aic/protocol';
 import { RoleRosterButton } from './role-roster';
 import { Icon } from './Icon';
-import { AgentBadge, StatusMark, confirmDialog, nameDialog, openMenu, toastErrorOf, useAgentName } from './ui';
-import { api, createGroup, deleteGroup, patchTask, removeProject, renameGroup, renameProject, useApp } from '../state/app';
+import { AgentBadge, Dialog, StatusMark, confirmDialog, nameDialog, openMenu, toastErrorOf, useAgentName } from './ui';
+import { api, attentionVersion, createGroup, deleteGroup, patchTask, removeProject, renameGroup, renameProject, useApp } from '../state/app';
 import { setPref, usePref } from '../state/prefs';
 import { navigate, routeStore, toast, type Route } from '../state/ui';
 import { useStore } from '../state/store';
@@ -37,6 +37,15 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
   const sbCollapsed = usePref('sidebarCollapsed');
 
   const pending = useMemo(() => Object.values(approvals).filter((a) => a.status === 'pending').sort((a, b) => a.createdAt - b.createdAt), [approvals]);
+  const attVer = useStore(attentionVersion, (v) => v);
+  const [attention, setAttention] = useState<AttentionSummary | null>(null);
+  const [attentionOpen, setAttentionOpen] = useState(false);
+  useEffect(() => {
+    let live = true;
+    void api.attention().then((res) => { if (live) setAttention(res); }).catch(() => { /* 离线时退回本地待审批 */ });
+    return () => { live = false; };
+  }, [pending.length, attVer, conn]);
+  const totalAttention = attention ? attention.approvalCount + attention.questionCount : pending.length;
   const taskList = useMemo(() => Object.values(tasks).sort((a, b) => b.lastActivityAt - a.lastActivityAt), [tasks]);
 
   const sections = useMemo(() => {
@@ -57,9 +66,21 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
     const keys = sections.map((s) => s.key);
     setPref('collapsed', anyOpen ? [...new Set([...collapsed, ...keys])] : collapsed.filter((k) => !keys.includes(k)));
   };
+  const openAttentionTarget = (item: AttentionItem) => {
+    setAttentionOpen(false);
+    setPref('workView', 'chat');
+    navigate({ page: 'task', taskId: item.taskId });
+    if (item.approvalId) requestFocusApproval(item.approvalId);
+  };
   const goPending = () => {
+    if (attention && attention.items.length > 0) {
+      if (attention.items.length === 1) { openAttentionTarget(attention.items[0]!); return; }
+      setAttentionOpen(true);
+      return;
+    }
     const a = pending[0];
     if (!a) return;
+    setPref('workView', 'chat');
     navigate({ page: 'task', taskId: a.taskId });
     requestFocusApproval(a.id);
   };
@@ -86,12 +107,32 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
       <button type="button" className="btn primary sb-new" aria-label="新建任务" title="新建任务 Alt+N" onClick={() => openNewTask()}>
         <Icon name="plus" /><span className="sb-label">新建任务</span><kbd>Alt N</kbd>
       </button>
-      <button type="button" className={'sb-item' + (pending.length ? ' attn' : '')} onClick={goPending}
-        aria-label={pending.length ? `等你处理：${pending.length} 项` : '等你处理：没有'} aria-disabled={!pending.length}
-        title={pending.length ? '跳到下一个待审批 Ctrl+Shift+A' : '现在没有要你处理的事'}>
+      <button type="button" className={'sb-item' + (totalAttention ? ' attn' : '')} onClick={goPending}
+        aria-label={totalAttention ? `等你处理：${totalAttention} 项` : '等你处理：没有'} aria-disabled={!totalAttention}
+        title={totalAttention ? '查看待审批与岗位请示（Ctrl+Shift+A 跳到审批）' : '现在没有要你处理的事'}>
         <Icon name="shield" /><span className="sb-label">等你处理</span>
-        {pending.length ? <span className="badge">{pending.length}</span> : null}
+        {totalAttention ? <span className="badge">{totalAttention}</span> : null}
       </button>
+      {attentionOpen && attention ? (
+        <Dialog title="待你决定" className="attention-dialog" onClose={() => setAttentionOpen(false)}>
+          <p className="hint">按审批优先汇总待处理操作与讨论室岗位请示，点击直达对应现场。</p>
+          <ul className="attention-list">
+            {attention.items.map((item) => (
+              <li key={item.id} className="attention-item">
+                <div className="attention-item-head">
+                  <span className={'diff-comment-badge ' + (item.kind === 'approval' ? 'is-stale' : 'status-draft')}>
+                    {item.kind === 'approval' ? '待审批' : '岗位请示'}
+                  </span>
+                  {item.roleName ? <strong>{item.roleName}</strong> : null}
+                  <span>{item.taskTitle}</span>
+                </div>
+                <p>{item.summary}</p>
+                <button type="button" className="btn primary sm" onClick={() => openAttentionTarget(item)}>前往处理</button>
+              </li>
+            ))}
+          </ul>
+        </Dialog>
+      ) : null}
       <button type="button" className="sb-item" aria-label="搜索任务" title="搜索 Ctrl+K" onClick={onSearch}>
         <Icon name="search" /><span className="sb-label">搜索</span><kbd style={{ marginLeft: 'auto' }}>Ctrl K</kbd>
       </button>

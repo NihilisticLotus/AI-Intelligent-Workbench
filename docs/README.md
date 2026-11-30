@@ -26,6 +26,7 @@
 | [research/openmausbot-openmanus.md](research/openmausbot-openmanus.md) | 2026-11-26 | OpenMausBot 与 OpenManus 固定版本只读调研：9 维能力与安全核查、对照矩阵、取舍、Apache-2.0 借用边界及网络安全前置条件 |
 | [research/hermes-agent.md](research/hermes-agent.md) | 2026-11-29 | NousResearch/hermes-agent 只读调研与双轨集成规划：有界双层记忆与冻结快照、跨会话 SQLite FTS5 回查、双触发受控技能自进化闭环及可选 `hermes acp` 适配器边界 |
 | [research/reme.md](research/reme.md) | 2026-11-29 | AgentScope ReMe（Remember Me, Refine Me）只读调研与融合规划：`[[双链]]` 1 跳联想与可读镜像、四分类记忆（含踩坑与工具备忘）、压缩/交接前记忆抢救、效用瘦身及 2.7 每日复盘模板 |
+| [research/orca.md](research/orca.md) | 2026-12-01 | stablyai/orca（固定提交 `95a979a34d0d65be4a8237f9f090f337cf2bf886`，MIT）源码对照与制作人工作流移植评估：Diff 行级评审回传、多工作树看板增强、「待你决定」提醒聚合及后续批次排期 |
 
 ## 计划
 
@@ -40,6 +41,7 @@
 |---|---|
 | [acceptance/](acceptance/) | 每一步的验收记录 |
 | [acceptance/step-2.6.md](acceptance/step-2.6.md) | 三种发言规则、权限继承、父任务取消、侧聊隔离及独立复审的离线浏览器证据 |
+| [acceptance/orca-batch-1.md](acceptance/orca-batch-1.md) | Orca 第一批合入验收：讨论室直达子任务 Diff 行级意见回传、文件再变更过时告警、并行看板岗位标识与「待你决定」聚合 |
 | [acceptance/step-2.5.md](acceptance/step-2.5.md) | 常驻岗位、四分类记忆、技能提案和团队模板的离线门禁、浏览器验收及独立复审 |
 | [acceptance/step-2.4.md](acceptance/step-2.4.md) | 2026-11-27 第二阶段第 2.4 步通过：能力中心（下）技能库（Skills）、全包静态安全扫描、凭据路径防火墙本机只读导入、三层渐进式披露与深浅/390×844 浏览器实操验收，1,304 / 5 |
 | [acceptance/step-2.3.md](acceptance/step-2.3.md) | 2026-11-27 第二阶段第 2.3 / 2.3-R 步通过：能力中心（上）MCP 工具管家、常驻 Stdio 进程池、全局渐进式搜索、头尾截断与溢出分页回查、Streamable HTTP 与右侧连接面板实操验收，1,295 / 5 |

@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import { Role, Room, type RoomTurn, type Task } from '@aic/protocol';
 import { api, putTask, useApp, useRemoteAccess } from '../state/app';
 import { navigate } from '../state/ui';
+import { setPref } from '../state/prefs';
+import { openChanges } from '../state/details';
 import { taskStatusLabel } from '../lib/format';
 import { Dialog, formatApiError } from './ui';
 import { ApprovalCard } from './Chat';
@@ -59,7 +61,10 @@ export function RoomView(props:ComponentProps<typeof Composer>) {
     {room?.rounds.map(round=><article className="room-round" key={round.id}><header><h3>{round.text}</h3><span>{stateLabel[round.state]}</span></header>
       {round.posts.map((p,i)=><section key={i}><strong>{name(p.roleId)} · {p.kind==='summary'?'汇总':p.kind==='question'?'请示制作人':'发言'}</strong><p>{p.text||'本次没有新结论'}</p>{p.files.length>0&&<small>{p.files.join('、')}</small>}</section>)}
       {round.children.length>0&&<details><summary>子任务进度 · {round.children.filter(c=>['review','merged'].includes(c.status)).length}/{round.children.length}</summary>
-        {round.children.map(c=><button className="btn ghost" key={c.taskId} onClick={()=>navigate({page:'task',taskId:c.taskId})}>{name(c.roleId)} · {taskStatusLabel({status:c.status} as Task)[0]} · {c.title}</button>)}</details>}
+        {round.children.map(c=><div className="room-child-row" key={c.taskId}>
+          <button className="btn ghost" onClick={()=>{setPref('workView','chat');navigate({page:'task',taskId:c.taskId});}}>{name(c.roleId)} · {taskStatusLabel({status:c.status} as Task)[0]} · {c.title}</button>
+          <button type="button" className="btn sm" onClick={()=>{setPref('workView','chat');openChanges(c.taskId,'');navigate({page:'task',taskId:c.taskId});}}>查看改动</button>
+        </div>)}</details>}
       {round.note&&<p role="status">{round.note}</p>}
     </article>)}
     {Object.values(approvals).filter(a=>a.status==='pending'&&tasks[a.taskId]?.roomId===id).map(a=><ApprovalCard key={a.id} task={tasks[a.taskId]!} approval={a} resolvedInLog={null}/>)}

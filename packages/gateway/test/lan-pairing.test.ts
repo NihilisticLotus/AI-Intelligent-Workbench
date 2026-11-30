@@ -1,3 +1,4 @@
+import { restoreV31 } from './fixtures/schema-v31';
 import { once } from 'node:events';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -250,7 +251,7 @@ describe('局域网配对', () => {
     const token = await gw.pair('已有配对');
     await gw.gw.close();
     const old = new DatabaseSync(path.join(gw.dataDir, 'data.db'));
-    try { old.exec('ALTER TABLE devices DROP COLUMN pairing_source; PRAGMA user_version=25;'); }
+    try { old.exec(restoreV31 + 'ALTER TABLE devices DROP COLUMN pairing_source; PRAGMA user_version=25;'); }
     finally { old.close(); }
     const migrated = await startGw({}, gw.dataDir);
     try {

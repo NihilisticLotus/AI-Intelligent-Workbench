@@ -5,6 +5,8 @@ import type { AgentKind, ApiError, Approval, PermissionLevel, Task, TaskSource, 
 import { ErrorCode, visionOf } from '@aic/protocol';
 import type { z } from 'zod';
 import type { CreateTaskBody, PatchTaskBody, TasksQuery, TaskActivity } from '@aic/protocol';
+import { getRole, inheritRole } from './roles';
+import { LongMemory } from './long-memory';
 import { TaskQueue } from './task-queue';
 import { AgentError, redact as redactText, redactExact, StreamRedactor, type SessionConfigState } from '@aic/adapters';
 import { errorLogText } from './error-log';
@@ -32,6 +34,7 @@ import { validateProjectDir } from './fsbrowse';
 import type { TaskWorkspace, MergeWorkspaceBody, WorkspaceOperationResult } from '@aic/protocol';
 
 type TaskRow = {
+  role_id: string | null;
   id: string; project_id: string; group_id: string | null; title: string; prompt: string;
   status: TaskStatus; permission_level: PermissionLevel; agent: AgentKind; model: string | null; effort: string | null;
   auto_allow_low_risk: number; auto_merge_on_pass: number;
@@ -42,6 +45,7 @@ type TaskRow = {
 };
 
 const toTask = (r: TaskRow): Task => ({
+  ...(r.role_id ? { roleId:r.role_id } : {}),
   id: r.id, projectId: r.project_id, groupId: r.group_id, title: r.title, prompt: r.prompt,
   status: r.status, permission: r.permission_level, agent: r.agent, model: r.model, effort: r.effort,
   autoAllowLowRisk: !!r.auto_allow_low_risk, autoMergeOnPass: !!r.auto_merge_on_pass,
@@ -52,6 +56,7 @@ const toTask = (r: TaskRow): Task => ({
 
 /** 已建立会话的任务的内存状态 */
 interface Runtime {
+  initialPrefix?: string;
   sessionId: string;
   conn: AgentConnection;
   /** 会话使用的账号（演示 Agent 为空） */
@@ -601,6 +606,8 @@ export class TaskService {
   }
 
   async create(body: z.infer<typeof CreateTaskBody>): Promise<Task> {
+    const role=body.roleId ? getRole(this.db,body.roleId) : null;
+    if (role) body=inheritRole(body,role);
     if (!this.db.get('SELECT id FROM projects WHERE id = ?', body.projectId)) throw Errors.badRequest('找不到这个项目');
     if (body.groupId && !this.db.get('SELECT id FROM task_groups WHERE id = ?', body.groupId)) throw Errors.badRequest('找不到这个分组');
     const source: TaskSource = body.source ?? 'manual';
@@ -615,6 +622,7 @@ export class TaskService {
         this.db.run(`INSERT INTO tasks (id,project_id,group_id,title,prompt,status,permission_level,agent,source,last_activity_at,created_at,updated_at)
           VALUES (?,?,?,?,?,'draft',?,'independent',?,?,?,?)`, id, body.projectId, body.groupId ?? null,
           body.title?.trim() || body.prompt.trim().split(/\r?\n/)[0]?.slice(0,40) || '新任务', body.prompt, body.permission, source, this.activityTs(), t, t);
+        if (role) this.db.run('UPDATE tasks SET role_id=?,role_config=? WHERE id=?',role.id,JSON.stringify(role),id);
         this.independentRuntime!.configure(id, body.independent!);
         this.events.append({ type: 'task.created', taskId: id, sessionId: null, data: { task: this.get(id) } });
       });
@@ -636,9 +644,9 @@ export class TaskService {
     const t = now();
     const title = (body.title?.trim() || body.prompt.trim().split(/\r?\n/)[0]!.slice(0, 40)) || '新任务';
     this.db.run(
-      `INSERT INTO tasks (id, project_id, group_id, title, prompt, status, permission_level, agent, model, effort, profile_id, source, last_activity_at, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      id, body.projectId, body.groupId ?? null, title, body.prompt, body.permission, body.agent, model, effort, profileId, source, this.activityTs(), t, t,
+      `INSERT INTO tasks (id, project_id, group_id, title, prompt, status, permission_level, agent, model, effort, profile_id, source, last_activity_at, created_at, updated_at, role_id, role_config)
+       VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      id, body.projectId, body.groupId ?? null, title, body.prompt, body.permission, body.agent, model, effort, profileId, source, this.activityTs(), t, t, role?.id??null, role?JSON.stringify(role):null,
     );
     const task = this.get(id);
     this.events.append({ type: 'task.created', taskId: id, sessionId: null, data: { task } });
@@ -987,7 +995,12 @@ export class TaskService {
         type: 'session.started', taskId, sessionId,
         data: { agent: row.agent, model: conn.config?.().model ?? row.model, ...(profile ? { profileId: profile.id } : {}), ...(a.real ? { resumed: !!conn.resumed } : {}) },
       });
-      const rt: Runtime = { sessionId, conn, profileId: profile?.id ?? null, release, lastActive: now(), closing: false, secrets, redactor };
+      const notes=new LongMemory(this.db);
+      if (conn.resumed && prev) {
+        this.db.run('UPDATE sessions SET memory_prefix=(SELECT memory_prefix FROM sessions WHERE id=?) WHERE id=?',prev.id,sessionId);
+      }
+      const prefix=notes.freeze(taskId,sessionId);
+      const rt: Runtime = { initialPrefix:conn.resumed?'':prefix, sessionId, conn, profileId: profile?.id ?? null, release, lastActive: now(), closing: false, secrets, redactor };
       this.runtimes.set(taskId, rt);
       conn.onExit?.((info) => this.onExit(taskId, rt, !!info.killed));
       // 建会话期间产生的更新（恢复失败的提示、配置）在 session.started 之后补发
@@ -1215,6 +1228,10 @@ export class TaskService {
   private async promptRuntime(rt: Runtime, input: PromptInput, signal: AbortSignal) {
     const promptScope = new AbortController();
     this.bridgePrompts.set(rt.sessionId, AbortSignal.any([signal, promptScope.signal]));
+    if (rt.initialPrefix) {
+      input={...input,text:rt.initialPrefix+'\n\n'+input.text};
+      rt.initialPrefix='';
+    }
     try { return await rt.conn.prompt(input, signal); }
     finally {
       this.bridgePrompts.delete(rt.sessionId);
@@ -1473,7 +1490,7 @@ export class TaskService {
       if(row.agent==='independent') await this.dropRuntime(taskId, 'independent_config');
       if (action === 'configure') this.independentRuntime.configure(taskId, input as IndependentTaskOptions, expectedRevision);
       else if (action === 'recover') await this.independentRuntime.acknowledge(taskId, (input as { expectedRevision: number }).expectedRevision);
-      else this.independentRuntime.checkpoint(taskId, input as { throughSeq: number; summary: string; expectedTailHash: string });
+      else await this.independentRuntime.checkpoint(taskId, input as { throughSeq: number; summary: string; expectedTailHash: string });
       this.emitUpdated(taskId);
       // 输入框从会话事件推导当前模型；明确应用后立即覆盖旧 session.started。
       if (action === 'configure' && row.agent==='independent') this.emitConfig(taskId, null, null);

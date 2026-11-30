@@ -18,6 +18,7 @@ export function taskRoutes(s: Services) {
   r.get('/tasks', (c) => c.json(s.tasks.list(parseQuery(c, TasksQuery))));
   r.post('/tasks', async (c) => {
     const body = await readBody(c, CreateTaskBody);
+    if (body.roleId) requireLocal(c, '请在这台电脑上按岗位派发任务');
     if (body.permission === 'workspace' || body.permission === 'full') await confirmRemote(c, s, 'task.permission', body.projectId);
     return c.json(await s.tasks.create(body), 201);
   });

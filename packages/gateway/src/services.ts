@@ -50,6 +50,7 @@ export interface Services {
   monitor: MonitorService;
   mcp: McpHub;
   skills: SkillService;
+  longMemory: import('./long-memory').LongMemory;
   workspaces: WorkspaceManager;
   /** 实际监听的端口 */
   port(): number;

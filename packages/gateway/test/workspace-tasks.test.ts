@@ -29,6 +29,18 @@ async function setup(run?: (o: SpawnOptions, signal: AbortSignal) => Promise<voi
   return { token, project, starts, prompts, git, create, services: t.gw.services };
 }
 describe('任务工作副本接入', () => {
+  it('岗位派发使用独立 Git 工作树，首轮携带岗位职责与会话启动记忆',async()=>{
+    const f=await setup();
+    for(const args of [['init','-b','main'],['commit','--allow-empty','-m','隔离基线']])await f.git.checked(args,{cwd:f.project.path});
+    const role=await t!.api('POST','/learning/roles',{token:f.token,body:{name:'主策助理',persona:'先列验收条件',model:'demo-deep',effort:'高'}});
+    await t!.api('POST','/learning/memory/'+f.project.id,{token:f.token,body:{category:'project_rule',title:'规范',content:'采用整数概率'}});
+    const response=await t!.api('POST','/tasks',{token:f.token,body:{projectId:f.project.id,roleId:role.json.id,prompt:'检查奖励表'}});
+    expect(response.status).toBe(201);expect(response.json).toMatchObject({model:'demo-deep',effort:'高',permission:'ask'});await f.services.tasks.idle();
+    const workspace=f.services.workspaces.get(response.json.id)!;
+    expect(workspace.kind).toBe('worktree');expect(f.starts[0]).toBe(workspace.path);expect(workspace.path).not.toBe(f.project.path);
+    expect(f.prompts[0]).toContain('先列验收条件');expect(f.prompts[0]).toContain('采用整数概率');
+    expect(f.services.tasks.get(response.json.id).prompt).toBe('检查奖励表');
+  });
   it('项目自有说明在副本内删除后，更新账本仍保留删除并内联指令',async()=>{
     const f=await setup();
     const name='.aic/TASK.md';

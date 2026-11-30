@@ -26,6 +26,8 @@ import {
   validateMcpCommandAndArgs, validateMcpEnvKey, validateMcpHeaderKey, validateMcpUrl,
 } from './parser';
 import { MCP_MAX_STDOUT_LINE_BYTES, MCP_STDIO_IDLE_TTL_MS, StdioMcpPool } from './pool';
+import { roleBindings } from '../roles';
+import { LongMemory } from '../long-memory';
 import type { SkillService } from '../skills/service';
 
 /** 单服务工具数超过该阈值时，在卡片上展示「已自动折叠」并触发渐进式发现。 */
@@ -87,7 +89,7 @@ export interface McpHubOptions {
 
 export type ExposedMcpDispatchEntry =
   | { serverId: string; mode: 'direct'; toolName: string }
-  | { mode: 'global_search' | 'global_describe' | 'global_call' | 'read_output' | 'skill_list' | 'skill_read' };
+  | { mode: 'global_search' | 'global_describe' | 'global_call' | 'read_output' | 'skill_list' | 'skill_read' | 'memory_search' };
 
 const tokenDigest = (token: string) => createHash('sha256').update(token).digest('hex');
 
@@ -126,6 +128,7 @@ export class McpHub {
   private runtimeAborts = new Map<string, AbortController>();
   private closed = false;
   /** 第 2.4 步：工作台统一技能库（供独立 Agent 与 ACP 桥接按需渐进式读取） */
+  longMemory?: LongMemory;
   skills: SkillService | null = null;
 
   constructor(
@@ -572,6 +575,7 @@ export class McpHub {
   /** 查询指定任务的 MCP 连接情况（右侧“详细 → 连接”面板使用）。 */
   taskConnections(taskId: string, agent: AgentKind): TaskMcpConnections {
     const rows = this.db.all<McpRow>('SELECT * FROM mcp_servers ORDER BY enabled DESC, created_at ASC');
+    const bound=roleBindings(this.db,taskId,'serverIds');
     const disabledSet = new Set(
       this.db
         .all<{ server_id: string }>('SELECT server_id FROM task_mcp_overrides WHERE task_id = ? AND disabled = 1', taskId)
@@ -581,7 +585,7 @@ export class McpHub {
       const agents = safeJson<AgentKind[]>(row.agents_json, []);
       const tools = safeJson<McpToolInfo[]>(row.tools_json, []);
       const enabled = !!row.enabled;
-      const assigned = agents.length === 0 || agents.includes(agent);
+      const assigned = (!bound || bound.has(row.id)) && (agents.length === 0 || agents.includes(agent));
       const disabledForTask = disabledSet.has(row.id);
       return {
         id: row.id,
@@ -616,6 +620,7 @@ export class McpHub {
   }
 
   private activeRowsWithTools(taskId: string, agent: AgentKind): Array<{ row: McpRow; tools: McpToolInfo[] }> {
+    const bound=roleBindings(this.db,taskId,'serverIds');
     const disabledSet = new Set(
       this.db
         .all<{ server_id: string }>('SELECT server_id FROM task_mcp_overrides WHERE task_id = ? AND disabled = 1', taskId)
@@ -623,7 +628,7 @@ export class McpHub {
     );
     const out: Array<{ row: McpRow; tools: McpToolInfo[] }> = [];
     for (const row of this.db.all<McpRow>('SELECT * FROM mcp_servers WHERE enabled = 1 ORDER BY created_at ASC')) {
-      if (disabledSet.has(row.id)) continue;
+      if (disabledSet.has(row.id) || (bound && !bound.has(row.id))) continue;
       const agents = safeJson<AgentKind[]>(row.agents_json, []);
       if (agents.length > 0 && !agents.includes(agent)) continue;
       const tools = safeJson<McpToolInfo[]>(row.tools_json, []);
@@ -648,6 +653,12 @@ export class McpHub {
     const definitions: IndependentModelToolDefinition[] = [];
     const dispatch = new Map<string, ExposedMcpDispatchEntry>();
 
+    if (this.db.get('SELECT id FROM tasks WHERE id=?',taskId)) {
+      definitions.push({name:'aic_memory__search',description:'按关键词查找本项目历史、长期记忆和制作人偏好。',parameters:{
+        type:'object',properties:{query:{type:'string',description:'想查找的词条或短语'}},required:['query'],
+      }});
+      dispatch.set('aic_memory__search',{mode:'memory_search'});
+    }
     if (!active.length && !activeSkills.length) {
       return { definitions, dispatch, globalFolded: false };
     }
@@ -826,6 +837,9 @@ export class McpHub {
     const entry = dispatch.get(exposedName);
     if (!entry) throw Errors.notFound(`当前任务未启用这个 MCP 工具：${exposedName}`);
 
+    if (entry.mode === 'memory_search') {
+      return {text:await (this.longMemory??new LongMemory(this.db,this.secrets)).search(taskId,typeof rawArgs.query==='string'?rawArgs.query:''),isError:false,serverName:'工作台记忆',toolName:'检索'};
+    }
     if (entry.mode === 'skill_list') {
       const q = typeof rawArgs.query === 'string' ? rawArgs.query : '';
       const res = this.skills

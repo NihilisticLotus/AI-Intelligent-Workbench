@@ -50,10 +50,10 @@ describe('只读历史 MCP',()=>{
   await s.tasks.prompt(other,'独立的普通会话');
   await s.tasks.idle();
   expect(seen).toHaveLength(1);
-  expect(seen[0]?.mcpServers).toBeUndefined();
+  expect(seen[0]?.mcpServers?.map(m=>m.name)).toEqual(['aic-mcp-hub']);
   const {sessionId}=await s.tasks.startHandoffRuntime(id,handoffId,{agent:'fake'});
   expect(seen.at(-1)?.cwd).toBe(w.path);
-  expect(seen.at(-1)?.mcpServers?.map(m=>m.name)).toEqual(['aic-history']);
+  expect(seen.at(-1)?.mcpServers?.map(m=>m.name)).toEqual(['aic-history','aic-mcp-hub']);
   s.events.append({type:'message.user',taskId:id,sessionId:sessionId,data:{messageId:'m',text:'关卡核对，Bearer artificial-history-token'}});
   s.events.append({type:'message.user',taskId:other,sessionId:null,data:{messageId:'m',text:'禁止返回的另外任务内容'}});
   await s.tasks.updateMemory(id,()=>s.tasks.memory.constrain(id,{kind:'constraint',content:'保留原始比例'}));

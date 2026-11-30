@@ -1,3 +1,5 @@
+import { FeatureKey } from '@aic/protocol';
+import { LongMemoryPanel } from '../components/long-memory-panel';
 import { useEffect, useRef, useState } from 'react';
 import type { AgentKind, ApiError, PermissionRuleDraft, PermissionRuleSet } from '@aic/protocol';
 import { api, saveProjectSettings, useApp, useRemoteAccess } from '../state/app';
@@ -7,6 +9,7 @@ import { newOpId } from '../lib/ids';
 
 export function ProjectSettingsPage({projectId, initialRulesError = null}:{projectId:string; initialRulesError?: ApiError | null}) {
   const project=useApp(s=>s.projects.find(p=>p.id===projectId)),agents=useApp(s=>s.agents);
+  const learning=useApp(s=>s.hello?.features[FeatureKey.RoleLearning]);
   const remote = useRemoteAccess();
   const [name,setName]=useState(project?.name??''),[agent,setAgent]=useState(project?.defaultAgent??'');
   const [ignore,setIgnore]=useState(project?.ignoreGlobs?.join('\n')??''),[carry,setCarry]=useState(project?.carryGlobs?.join('\n')??'');
@@ -23,6 +26,7 @@ export function ProjectSettingsPage({projectId, initialRulesError = null}:{proje
   if(!project)return <main className="main"><div className="page"><h1>找不到项目</h1><p>项目可能已被移除。</p></div></main>;
   return <main className="main"><div className="content-scroll"><div className="page project-settings">
     <h1>{project.name} · 项目设置</h1>
+    {learning&&<LongMemoryPanel key={projectId} projectId={projectId}/>}
     {error?<ErrorNotice error={error}/>:null}
     <section className="set-sec" aria-labelledby="project-basic"><h2 id="project-basic">基本信息</h2>
       {remote ? <p className="muted-note">请到运行 AI Console 的电脑上操作（项目基本信息仅限本机修改）。</p> : null}

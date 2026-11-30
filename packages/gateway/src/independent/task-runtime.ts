@@ -31,6 +31,8 @@ import { IndependentTurnEngine, type IndependentApprovalClock } from './turn-eng
 import { independentModelTools } from './tool-definitions';
 import { usableCapability } from './capabilities';
 import { independentTurnUsage } from '../usage';
+import { prepareSuggestions } from '../task-learning';
+import { LongMemory } from '../long-memory';
 import type { McpHub } from '../mcp/hub';
 import type { SkillService } from '../skills/service';
 const STOP_TEXT = {
@@ -49,6 +51,7 @@ export class IndependentTaskRuntime {
   readonly ledger: IndependentRequestLedger;
   readonly journal: IndependentToolJournal;
   mcp: McpHub | null = null;
+  longMemory?: LongMemory;
   skills: SkillService | null = null;
   private details = new Map<string, IndependentApprovalDetail>();
   constructor(private db: Db, private catalog: IndependentCatalog, private events: EventStore,
@@ -179,10 +182,14 @@ export class IndependentTaskRuntime {
     });
     return { items, nextCursor: items.length && items.at(-1)!.seq < entries.length ? items.at(-1)!.seq : null };
   }
-  checkpoint(taskId: string, input: { throughSeq: number; summary: string; expectedTailHash: string }) {
+  async checkpoint(taskId: string, input: { throughSeq: number; summary: string; expectedTailHash: string }) {
     const session = sourceSession(this.db,taskId,'independent');
     if (!session) throw Errors.invalidState('任务还没有会话记录');
-    const result = this.store.checkpoint(String(session.id), input.throughSeq, input.summary, input.expectedTailHash);
+    const flush=await prepareSuggestions(this.longMemory??new LongMemory(this.db),taskId,input.summary);
+    const result=this.db.tx(()=>{
+      flush();
+      return this.store.checkpoint(String(session.id), input.throughSeq, input.summary, input.expectedTailHash);
+    });
     this.changed(taskId); return result;
   }
   approval(taskId: string, toolId: string) {
@@ -195,6 +202,7 @@ export class IndependentTaskRuntime {
     if(!managedWorkspace&&!['readonly','ask'].includes(initialPermission))throw Errors.levelUnavailable('直接在项目目录运行的旧任务不能使用自动权限档');
     await this.orphanCleanup; this.assertReady(taskId);
     const state = this.state(taskId), options = state.options;
+    const prefix=new LongMemory(this.db).freeze(taskId,sessionId);
     const { key } = await this.catalog.credentials(taskId); const secrets = key ? [key] : [];
     let permission = initialPermission, closed = false, messageId = newId('m'), streamedText = false;
     const writable=()=>permission!=='readonly';
@@ -365,7 +373,7 @@ export class IndependentTaskRuntime {
         const tail = this.store.entries(sessionId).at(-1);
         const turn = this.store.create(this.catalog.bound(taskId), sessionId, { role: 'user', text,
           attachments: attachments.map((a) => ({ attachmentId: a.attachmentId! })) }, options.limits,
-        `你是 AI Console 独立编码 Agent。用中文与用户沟通。遵守项目规则，先读后改；修改与命令必须经用户审批。不要读取第三方 Agent 的凭据，不要输出密钥。工具返回范围、用量和错误必须如实说明。可用 Node 可执行文件：${process.execPath}${this.skills?.l1PromptSummaryFor(taskId, 'independent') ?? ''}\n项目规则：\n${rules.files.map((f) => f.path + '\n' + f.text).join('\n')}`,
+        (prefix ? prefix+'\n\n' : '')+`你是 AI Console 独立编码 Agent。用中文与用户沟通。遵守项目规则，先读后改；修改与命令必须经用户审批。不要读取第三方 Agent 的凭据，不要输出密钥。工具返回范围、用量和错误必须如实说明。可用 Node 可执行文件：${process.execPath}${this.skills?.l1PromptSummaryFor(taskId, 'independent') ?? ''}\n项目规则：\n${rules.files.map((f) => f.path + '\n' + f.text).join('\n')}`,
         previous && tail ? { previousBinding: this.store.get(String(previous.id)).binding, tailHash: tail.hash } : undefined);
         try {
           const firstRequest = this.ledger.snapshot(taskId).attemptedRequests;

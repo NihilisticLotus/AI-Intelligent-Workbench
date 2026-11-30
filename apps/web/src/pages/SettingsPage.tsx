@@ -1,4 +1,5 @@
 // 设置：外观、设备与访问、工作区、交接和关于。
+import { LongMemoryPanel } from '../components/long-memory-panel';
 import { useApp } from '../state/app';
 import { setPref, usePref, type ThoughtMode } from '../state/prefs';
 import { Icon } from '../components/Icon';
@@ -40,6 +41,7 @@ export function SettingsPage() {
             <p style={{ margin: 'var(--sp-2) 0 0', fontSize: 'var(--fs-12)', color: 'var(--fg-3)' }}>这些设置只保存在这台设备上。</p>
           </section>
 
+          {hello?.features[FeatureKey.RoleLearning]&&<LongMemoryPanel/>}
           <DeviceAccessSection />
           <SecurityStatusSection />
 

@@ -1,3 +1,4 @@
+import { prepareSuggestions } from '../task-learning';
 import { IndependentRequestLedger } from '../independent/request-ledger';
 import { createHash } from 'node:crypto';
 import { HandoffRecord, HandoffSettings, type PermissionLevel, type HandoffTarget, type HandoffSendOptions, type HandoffProgressStep, type PromptAttachment, type EventEnvelope } from '@aic/protocol';
@@ -155,6 +156,8 @@ export class HandoffExecution {
     const used=db.all<{ref:string}>('SELECT ref FROM handoff_checkpoints WHERE task_id=?',taskId);
     const ordinal=used.reduce((n,row)=>Math.max(n,Number(row.ref.split('/').at(-1))),Number(db.get('SELECT MAX(ordinal) AS n FROM handoffs WHERE task_id=?',taskId)?.n??0))+1;
     try {
+      const flush=await prepareSuggestions(this.s.longMemory,taskId);
+      db.tx(flush);
       const checkpoint=workspaces.get(taskId)?await workspaces.createCheckpoint(taskId,ordinal):undefined;
       const preview=await previewHandoff(this.s,taskId,target,{checkpoint,forceH2:options.forceH2,environment,summaryModel:options.forceH2?undefined:this.settings().summaryModel??undefined});
       const {document,quality,level,markdown}=preview;

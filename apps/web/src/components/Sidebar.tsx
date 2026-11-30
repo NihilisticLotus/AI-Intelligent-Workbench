@@ -1,6 +1,7 @@
 // 侧栏：品牌、新建任务、等你处理、搜索、导航、项目 / 分组列表、连接状态与主题切换。
 import { useMemo, useState, type DragEvent } from 'react';
 import { FeatureKey, type Group, type Project, type Task } from '@aic/protocol';
+import { RoleRosterButton } from './role-roster';
 import { Icon } from './Icon';
 import { AgentBadge, StatusMark, confirmDialog, nameDialog, openMenu, toastErrorOf, useAgentName } from './ui';
 import { api, createGroup, deleteGroup, patchTask, removeProject, renameGroup, renameProject, useApp } from '../state/app';
@@ -104,6 +105,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
         <a className="sb-item" href="#/settings" aria-current={isCur('settings') ? 'page' : undefined} aria-label="设置"><Icon name="gear" /><span className="sb-label">设置</span></a>
       </nav>
 
+      {hello?.features[FeatureKey.RoleLearning]&&<RoleRosterButton/>}
       <div className="sb-section">
         <div className="seg-mini" role="radiogroup" aria-label="任务的归类方式"
           onKeyDown={(e) => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); const v = view === 'project' ? 'group' : 'project'; setPref('sbView', v); (e.currentTarget.querySelector(`[data-v="${v}"]`) as HTMLElement | null)?.focus(); } }}>

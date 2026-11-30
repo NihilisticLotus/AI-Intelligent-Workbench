@@ -7,6 +7,7 @@ import './styles/components.css';
 import './styles/interact.css';
 import './styles/app.css';
 import './styles/board.css';
+import './styles/learning.css';
 import './styles/lan-access.css';
 import './styles/mobile.css';
 import { App } from './App';

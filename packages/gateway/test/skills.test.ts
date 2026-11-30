@@ -437,7 +437,7 @@ metadata:
         body: { disabledSkillIds: [created.id] },
       })).json);
       expect(ts2.skills[0]).toMatchObject({ id: created.id, activeForTask: false, disabledForTask: true });
-      expect(s.mcp.exposedToolsFor(taskId, 'independent').definitions).toEqual([]);
+      expect(s.mcp.exposedToolsFor(taskId, 'independent').definitions.map(tool=>tool.name)).toEqual(['aic_memory__search']);
     }, 30_000);
   });
 });

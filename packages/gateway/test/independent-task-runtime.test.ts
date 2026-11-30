@@ -1,3 +1,4 @@
+import { restoreV31 } from './fixtures/schema-v31';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createServer, type Server } from 'node:http';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -360,7 +361,9 @@ describe('正式独立任务的离线接口与闭环', () => {
     const history = f.s.independentRuntime.history(f.task.id, 0, 1); expect(history.items).toHaveLength(1); expect(history.nextCursor).toBe(1);
     const all = f.s.independentRuntime.history(f.task.id, 0, 100), tail = all.items.at(-1)!;
     await expect(f.s.tasks.updateIndependent(f.task.id, 'checkpoint', { throughSeq: 1, summary: '总结', expectedTailHash: tail.hash })).rejects.toThrow('完整终态回合');
-    await f.s.tasks.updateIndependent(f.task.id, 'checkpoint', { throughSeq: tail.seq, summary: '已完成第一轮', expectedTailHash: tail.hash });
+    await f.s.tasks.updateIndependent(f.task.id, 'checkpoint', { throughSeq: tail.seq, summary: '已完成第一轮。决定沿用整数曲线', expectedTailHash: tail.hash });
+    expect(f.s.db.get("SELECT draft FROM memory_suggestions WHERE task_id=? AND draft LIKE '%整数曲线%'",f.task.id)).toBeTruthy();
+    expect(f.s.db.get('SELECT id FROM memory_entries')).toBeUndefined();
     await f.s.tasks.prompt(f.task.id, '继续第二轮'); await f.wait();
     expect(JSON.stringify(f.bodies[1].messages)).toContain('已完成第一轮'); expect(JSON.stringify(f.bodies[1].messages)).not.toContain('第一轮原文');
     expect(JSON.stringify(f.s.independentRuntime.history(f.task.id, 0, 100))).toContain('第一轮原文');
@@ -369,7 +372,7 @@ describe('正式独立任务的离线接口与闭环', () => {
     const f = await setup(); f.s.independentRuntime.ledger.reserve(f.state().binding, { kind: 'model', requestHash: 'c'.repeat(64) });
     // 用 SQLite 的备份语句生成独立副本，避免读取实际用户数据。
     const file = path.join(temporary(), 'old.sqlite'); f.s.db.run('VACUUM INTO ?', file);
-    const old = new DatabaseSync(file); old.exec('ALTER TABLE devices DROP COLUMN pairing_source; DROP TABLE handoff_summary_requests; DROP TABLE handoff_checkpoints; DROP TABLE handoff_path_aliases; DROP TABLE handoffs; DROP TABLE workspace_artifacts; DROP TABLE task_memory_cursors; DROP TABLE task_memory; DROP TABLE permission_rules; DROP TABLE permission_rule_sets; DROP TABLE workspace_operations; DROP TABLE workspace_preparations; ALTER TABLE projects DROP COLUMN carry_globs; DROP TABLE workspace_records; ALTER TABLE tasks DROP COLUMN workspace_large_files; DROP TABLE saved_environments; DROP TABLE turn_usage; DROP TABLE independent_task_settings; ALTER TABLE independent_request_attempts DROP COLUMN binding_json; ALTER TABLE independent_request_attempts DROP COLUMN currency; ALTER TABLE independent_request_budgets DROP COLUMN revision; PRAGMA user_version=11;'); old.close();
+    const old = new DatabaseSync(file); old.exec(restoreV31 + 'ALTER TABLE devices DROP COLUMN pairing_source; DROP TABLE handoff_summary_requests; DROP TABLE handoff_checkpoints; DROP TABLE handoff_path_aliases; DROP TABLE handoffs; DROP TABLE workspace_artifacts; DROP TABLE task_memory_cursors; DROP TABLE task_memory; DROP TABLE permission_rules; DROP TABLE permission_rule_sets; DROP TABLE workspace_operations; DROP TABLE workspace_preparations; ALTER TABLE projects DROP COLUMN carry_globs; DROP TABLE workspace_records; ALTER TABLE tasks DROP COLUMN workspace_large_files; DROP TABLE saved_environments; DROP TABLE turn_usage; DROP TABLE independent_task_settings; ALTER TABLE independent_request_attempts DROP COLUMN binding_json; ALTER TABLE independent_request_attempts DROP COLUMN currency; ALTER TABLE independent_request_budgets DROP COLUMN revision; PRAGMA user_version=11;'); old.close();
     for (let i = 0; i < 2; i++) { const migrated = openDb(file); try {
       expect(migrated.get('PRAGMA user_version')).toEqual({ user_version: SCHEMA_VERSION });
       const row = migrated.get('SELECT binding_json,currency FROM independent_request_attempts')!;

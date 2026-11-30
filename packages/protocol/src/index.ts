@@ -11,6 +11,8 @@ export * from './security';
 export * from './monitor';
 export * from './mcp';
 export * from './skills';
+export * from './roles';
+export * from './memory';
 import { AlwaysAllowConfirmation } from './permissions';
 import { TaskSource } from './monitor';
 
@@ -161,6 +163,7 @@ export const TaskActivity = z.object({ startedAt: Ts, action: z.string().max(500
 export type TaskActivity = z.infer<typeof TaskActivity>;
 
 export const Task = z.object({
+  roleId: Id.nullable().optional(),
   id: Id, projectId: Id, groupId: Id.nullable(), title: z.string(), prompt: z.string(),
   status: TaskStatus, permission: PermissionLevel,
   permissionLevels: z.array(PermissionLevel).optional(),
@@ -541,8 +544,9 @@ export type ServerFrame = z.infer<typeof ServerFrame>;
 // ---------- REST 请求体 ----------
 export const CreateProjectBody = z.object({ name: z.string().trim().min(1).max(200), path: z.string().min(1).max(1000) });
 export const CreateTaskBody = z.object({
+  roleId: Id.optional(),
   projectId: Id, groupId: Id.nullable().optional(), prompt: z.string().max(100_000),
-  title: z.string().max(200).optional(), agent: AgentKind, model: z.string().nullable().optional(),
+  title: z.string().max(200).optional(), agent: AgentKind.optional(), model: z.string().nullable().optional(),
   effort: z.string().nullable().optional(), permission: PermissionLevel.default('ask'),
   /** 1.2 新增 */
   profileId: Id.nullable().optional(),
@@ -550,7 +554,7 @@ export const CreateTaskBody = z.object({
   deferPrompt: z.boolean().optional(),
   source: TaskSource.optional(),
   independent: z.lazy(() => IndependentTaskOptions).optional(),
-}).refine((v) => !!v.prompt.trim() || !!v.attachments?.length || v.deferPrompt === true, '文字和附件至少提供一个');
+}).refine(v => !!v.agent || !!v.roleId, '请选择岗位或 Agent').transform(v => ({ ...v, agent: v.agent ?? 'fake' as const })).refine((v) => !!v.prompt.trim() || !!v.attachments?.length || v.deferPrompt === true, '文字和附件至少提供一个');
 export const PatchTaskBody = z.object({
   title: z.string().max(200).optional(), groupId: Id.nullable().optional(), permission: PermissionLevel.optional(),
   autoAllowLowRisk: z.boolean().optional(), autoMergeOnPass: z.boolean().optional(),
@@ -595,6 +599,7 @@ export const FeatureKey = {
   FsBrowse: 'fs.browse',
   Worktrees: 'workspace.worktree',   // 1.3 起
   Handoff: 'context.handoff',        // 1.4 起
+  RoleLearning: 'roles.learning',
   TaskMemory: 'context.task_memory',
   Lan: 'access.lan',                 // 1.5 起
   SideChat: 'chat.side',             // 侧边聊天（design.md 第 26 节，后续阶段）；网页据此决定是否显示“在侧边聊天中提问”

@@ -292,6 +292,7 @@ describe('2.3 / 2.3-R 能力中心（上）：MCP 工具管家与结果限流网
       const exposed = gw.gw.services.mcp.exposedToolsFor(taskId, 'independent');
       expect(exposed.globalFolded).toBe(true);
       expect(exposed.definitions.map((d) => d.name)).toEqual([
+        'aic_memory__search',
         MCP_TOOL_SEARCH,
         MCP_TOOL_DESCRIBE,
         MCP_TOOL_CALL,
@@ -573,7 +574,7 @@ describe('2.3 / 2.3-R 能力中心（上）：MCP 工具管家与结果限流网
         body: { disabledServerIds: [mcpId] },
       })).json);
       expect(conn2.servers[0]).toMatchObject({ id: mcpId, activeForTask: false, disabledForTask: true });
-      expect(lanGw.gw.services.mcp.exposedToolsFor(taskId, 'fake').definitions).toHaveLength(0);
+      expect(lanGw.gw.services.mcp.exposedToolsFor(taskId, 'fake').definitions.map(tool=>tool.name)).toEqual(['aic_memory__search']);
 
       const remoteList = await lanGw.api('GET', '/mcp/servers', { token: remoteToken, loopback: LAN_ALIAS });
       expect(remoteList.status).toBe(200);

@@ -68,6 +68,7 @@ export function systemRoutes(s: Services) {
         [FeatureKey.FsBrowse]: isLocalRequest(c),
         [FeatureKey.Worktrees]: s.workspaces.git.available,
         [FeatureKey.Handoff]: true,
+        [FeatureKey.RoleLearning]: true,
         [FeatureKey.TaskMemory]: true,
         [FeatureKey.Lan]: true,
         [FeatureKey.SideChat]: false,

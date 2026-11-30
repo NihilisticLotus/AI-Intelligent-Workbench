@@ -1,3 +1,5 @@
+import { RoleRosterButton } from '../components/role-roster';
+import { FeatureKey } from '@aic/protocol';
 // 新任务起始页：沿用任务 API、附件和选择器，所有真实调用都由明确的派发触发。
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { AgentKind, ApiError, IndependentTaskOptions, SavedEnvironment, PermissionLevel } from '@aic/protocol';
@@ -18,6 +20,7 @@ import { confirmWorkspaceCopy } from '../components/workspace-confirmation';
 import { openAddProject } from '../components/dialogs';
 
 export function NewTaskPage({ preset = {} }: { preset?: NewTaskPreset }) {
+  const learning=useApp(s=>s.hello?.features[FeatureKey.RoleLearning]);
   const projects = useApp((s) => s.projects), groups = useApp((s) => s.groups), tasks = useApp((s) => s.tasks), allAgents = useApp((s) => s.agents);
   const agents = useMemo(() => allAgents.filter(isEnabled), [allAgents]);
   const [projectId, setProjectId] = useState(preset.projectId ?? projects[0]?.id ?? '');
@@ -97,6 +100,7 @@ export function NewTaskPage({ preset = {} }: { preset?: NewTaskPreset }) {
   return <main className="main nt-page">
     <header className="nt-top"><button type="button" className="btn ghost" disabled={busy} onClick={returnFromNewTask}><Icon name="undo" />返回</button><span className="muted">新建任务</span></header>
     <div className="nt-center">
+      {learning&&<RoleRosterButton/>}
       <h1 className="nt-hello">{greeting(new Date().getHours())}<span>今天让 Agent 做什么？</span></h1>
       {!projects.length ? <div className="empty"><h2>先添加一个项目</h2><p>任务要在某个项目文件夹里进行。</p><button type="button" className="btn primary" onClick={() => openAddProject(setProjectId)}>添加项目</button></div> : <>
         {error ? <ErrorNotice error={error} /> : null}

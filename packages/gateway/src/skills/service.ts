@@ -11,6 +11,7 @@ import {
   TaskSkillsState,
   type AgentKind, type SkillFileEntry, type SkillSourceKind,
 } from '@aic/protocol';
+import { roleBindings } from '../roles';
 import type { Db } from '../db';
 import { formatMcpToolResult, MCP_MAX_RESULT_CHARS } from '../mcp/client';
 import { wrapProvenance } from '../security/provenance';
@@ -209,6 +210,36 @@ export class SkillService {
       ...this.toSummary(row),
       markdown: this.readSkillMarkdown(row.id),
     });
+  }
+
+  /** 对外复用正文时核对整个已扫描文件集，包括目录联接及硬链接。 */
+  private verifiedFiles(row: SkillRow) {
+    const dir=this.skillDir(row.id);
+    const manifest=JSON.parse(row.files_json) as SkillFileEntry[];
+    try {
+      const files=manifest.map(file=>{
+        const relative=normalizeRelativeSkillPath(file.path);
+        let parent=dir;
+        for (const part of ['',...relative.split('/').slice(0,-1)]) {
+          parent=path.join(parent,part);
+          if (!lstatSync(parent).isDirectory()) throw new Error('目录变化');
+        }
+        const target=path.join(dir,relative),stat=lstatSync(target);
+        if (!stat.isFile() || stat.nlink!==1 || stat.size!==file.size) throw new Error('文件变化');
+        return {path:relative,content:readFileSync(target,'utf8')};
+      });
+      if (computeSkillContentHash(files)!==row.content_hash) throw new Error('内容变化');
+      return files;
+    } catch {
+      throw Errors.invalidState('技能文件不可用或与已扫描版本不一致，请在能力中心重新核对');
+    }
+  }
+
+  verifiedSkill(id:string):SkillDetail {
+    const row=this.getRow(id);
+    const markdown=this.verifiedFiles(row).find(f=>f.path==='SKILL.md')?.content;
+    if (!markdown) throw Errors.invalidState('技能缺少正文');
+    return SkillDetail.parse({...this.toSummary(row),markdown});
   }
 
   /** 在保存前预扫描技能正文及附属文件，供界面实时标红/标黄提醒。 */
@@ -545,6 +576,7 @@ export class SkillService {
   /** 查询指定任务的技能挂载状态（右侧“详细 → 连接”面板使用）。 */
   taskSkills(taskId: string, agent: AgentKind): TaskSkillsState {
     const rows = this.db.all<SkillRow>('SELECT * FROM skills ORDER BY enabled DESC, updated_at DESC');
+    const bound=roleBindings(this.db,taskId,'skillIds');
     const disabledSet = new Set(
       this.db
         .all<{ skill_id: string }>('SELECT skill_id FROM task_skill_overrides WHERE task_id = ? AND disabled = 1', taskId)
@@ -552,7 +584,7 @@ export class SkillService {
     );
     const skills = rows.map((row) => {
       const summary = this.toSummary(row);
-      const assigned = summary.agents.length === 0 || summary.agents.includes(agent);
+      const assigned = (!bound || bound.has(row.id)) && (summary.agents.length === 0 || summary.agents.includes(agent));
       const disabledForTask = disabledSet.has(summary.id);
       const approvedReady = !summary.requiresApproval || summary.risksApproved;
       return {
@@ -591,6 +623,7 @@ export class SkillService {
 
   /** 返回当前任务真正生效且通过安全确认的技能清单。 */
   activeSkillsFor(taskId: string, agent: AgentKind): SkillSummary[] {
+    const bound=roleBindings(this.db,taskId,'skillIds');
     const disabledSet = new Set(
       this.db
         .all<{ skill_id: string }>('SELECT skill_id FROM task_skill_overrides WHERE task_id = ? AND disabled = 1', taskId)
@@ -598,7 +631,7 @@ export class SkillService {
     );
     const out: SkillSummary[] = [];
     for (const row of this.db.all<SkillRow>('SELECT * FROM skills WHERE enabled = 1 ORDER BY updated_at DESC')) {
-      if (disabledSet.has(row.id)) continue;
+      if (disabledSet.has(row.id) || (bound && !bound.has(row.id))) continue;
       const summary = this.toSummary(row);
       if (summary.requiresApproval && !summary.risksApproved) continue;
       if (summary.agents.length > 0 && !summary.agents.includes(agent)) continue;
@@ -674,15 +707,7 @@ export class SkillService {
     let rawText: string;
     try {
       const row = this.getRow(skill.id);
-      const dir = this.skillDir(skill.id);
-      const files = skill.files.map((file) => {
-        const relative = normalizeRelativeSkillPath(file.path);
-        const target = path.join(dir, relative);
-        const stat = lstatSync(target);
-        if (!stat.isFile() || stat.nlink !== 1 || stat.size !== file.size) throw Errors.invalidState('技能文件已变化');
-        return { path: relative, content: readFileSync(target, 'utf8') };
-      });
-      if (computeSkillContentHash(files) !== row.content_hash) throw Errors.invalidState('技能文件与已扫描的版本不一致');
+      const files=this.verifiedFiles(row);
       rawText = files.find((file) => file.path === entry.path)!.content;
     } catch {
       return {

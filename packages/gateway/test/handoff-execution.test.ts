@@ -26,8 +26,10 @@ describe('发送时交接',()=>{
     }}]});
     const token=await gw.pair(),project=await makeProject(gw,token),s=gw.gw.services;
     const task=await s.tasks.create({projectId:project.id,agent:'fake',permission,prompt:'验收关卡',deferPrompt:true});
-    await s.tasks.prompt(task.id,'记录当前目标');await s.tasks.idle();
+    await s.tasks.prompt(task.id,'记录当前目标，决定保留整数边界');await s.tasks.idle();
     await s.tasks.prompt(task.id,'仅新增 Result.txt',[],{agent});await s.tasks.idle();
+    expect(s.db.get("SELECT id FROM memory_suggestions WHERE task_id=? AND draft LIKE '%整数边界%'",task.id)).toBeTruthy();
+    expect(s.db.get('SELECT id FROM memory_entries')).toBeUndefined();
     expect(received).toContain('仅新增 Result.txt');
     expect(received.includes('你自己的文件编辑工具')).toBe(expectsHint);
     expect(received).not.toContain('apply_patch');

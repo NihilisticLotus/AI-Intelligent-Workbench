@@ -1,5 +1,6 @@
 // 数据库薄封装：只依赖 node:sqlite（Node 内置，无需编译原生模块）。
 // 以后如需换成 better-sqlite3，只改这个文件。
+import { memoryIndexSql, memoryMigration, rebuildMemoryIndex } from './memory-schema';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
@@ -389,6 +390,7 @@ const MIGRATIONS: string[] = [
    CREATE INDEX IF NOT EXISTS idx_task_skill_overrides_skill ON task_skill_overrides(skill_id);
    CREATE INDEX IF NOT EXISTS idx_independent_attempts_created ON independent_request_attempts(created_at);
    CREATE INDEX IF NOT EXISTS idx_summary_requests_created ON handoff_summary_requests(created_at);`,
+  memoryMigration,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;
@@ -449,7 +451,18 @@ export function openDb(file: string): Db {
     },
     close() { cache.clear(); raw.close(); },
   };
-  try { migrate(db); }
+  try {
+    migrate(db);
+    try {
+      for (const table of ['memory_fts','session_search_fts']) db.exec(`INSERT INTO ${table}(${table}) VALUES('integrity-check')`);
+    } catch {
+      db.tx(() => {
+        db.exec('DROP TABLE IF EXISTS memory_fts; DROP TABLE IF EXISTS session_search_fts;');
+        db.exec(memoryIndexSql);
+        db.exec(rebuildMemoryIndex);
+      });
+    }
+  }
   catch (error) { db.close(); throw error; }
   return db;
 }

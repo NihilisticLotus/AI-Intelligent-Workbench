@@ -1,0 +1,12 @@
+/** 创建旧版本迁移样本时，先移除 v32 的派生结构，保留真实 v31 任务和事件。 */
+export const restoreV31 = `
+  DROP INDEX idx_search_delta; DROP TRIGGER search_checkpoint_add; DROP TRIGGER search_checkpoint_remove;
+  DROP TRIGGER search_handoff_add; DROP TRIGGER search_handoff_remove; DROP TRIGGER search_handoff_edit; DROP TRIGGER search_event_edit;
+  DROP TRIGGER memory_add; DROP TRIGGER memory_edit; DROP TRIGGER memory_remove;
+  DROP TRIGGER search_task_add; DROP TRIGGER search_task_edit; DROP TRIGGER search_task_remove;
+  DROP TRIGGER search_event_add; DROP TRIGGER search_event_remove;
+  DROP TABLE memory_fts; DROP TABLE session_search_fts;
+  DROP TABLE memory_revisions; DROP TABLE memory_suggestions; DROP TABLE skill_proposals; DROP TABLE memory_entries;
+  DROP INDEX idx_tasks_role; ALTER TABLE tasks DROP COLUMN role_id; ALTER TABLE tasks DROP COLUMN role_config;
+  ALTER TABLE sessions DROP COLUMN memory_prefix; DROP TABLE role_servers; DROP TABLE role_skills; DROP TABLE roles; PRAGMA user_version=31;
+`;

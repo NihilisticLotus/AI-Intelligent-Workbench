@@ -1,6 +1,7 @@
 # AI Console 设计文档
 
-> 版本 0.4.74 · 2026-11-29 · 状态：设计中
+> 版本 0.4.75 · 2026-11-30 · 状态：设计中
+> v0.4.75 记录常驻岗位及其任务快照、SQLite v32 四分类长期记忆、跨会话检索、人工采纳的技能草稿和团队模板。见[第 2.5 步验收](../acceptance/step-2.5.md)。
 > v0.4.74 同步第二阶段独立复审。技能内容、扫描与审批绑定到同一版本，MCP 权限在每次执行前重新核对，排队任务及交接后台请求在发送前检查用量上限。v31 清理旧版 MCP 诊断和有凭据服务的工具缓存。详见 [第二阶段复审验收](../acceptance/step-2.4.md#2026-11-29-第二阶段独立复审)。
 > v0.4.73 同步第 1.7 步手机真机验收闭环（ISSUE-0149 关闭）及现场发现的两项修复：远程确认被电脑拒绝/超时/离线时主文案直接返回明确结果（不再固定写“请在电脑上确认”，ISSUE-0189）；非 Git/Git 工作副本准备遇底层文件系统错误按 `EBUSY/EPERM/EACCES`、`ENAMETOOLONG`、`ENOSPC`、`ENOENT` 分类输出不泄路径的可理解中文提示并记脱敏错误码日志（ISSUE-0190）。见 [step-1.7.md](../acceptance/step-1.7.md#2026-11-29-阶段-7手机真机验收通过第-17-步结项)。
 > v0.4.72 同步第二阶段第 2.4 步能力中心（下）技能库（Skills）、全包静态安全扫描与本机只读导入：新增共享协议 `packages/protocol/src/skills.ts`（零本机路径回传，本机扫描使用不透明 `scanId` + `candidateId`）；SQLite 迁移至 v30 新增 `skills` 与 `task_skill_overrides`；实现全包静态安全扫描器 `skills/scanner.ts`（YAML Frontmatter 解析 + 6 大类指令/供应链威胁与附带脚本检测，精确到文件与行号）、强凭据防火墙只读扫描器 `skills/importer.ts`（`assertNotCredentialPath` 拒绝一切凭据文件与第三方工具根目录，仅放行纯 `skills/` 子目录与非凭据目录）及统一技能库 `skills/service.ts`（受控副本存于 `<dataDir>/skills/<id>/`，不向第三方目录写文件或建联接）；经 `McpHub` 与独立 Agent 落地三层渐进式披露（L1 摘要目录 + 按需 `aic_skills__list` / `aic_skills__read` 附带 2.1 防注入围栏与 8,000 字分页回查）；新增 `/api/v1/skills*` 与 `/api/v1/tasks/:id/skills`。见 [step-2.4.md](../acceptance/step-2.4.md)。
@@ -493,7 +494,11 @@ API 服务的新密钥先完成加密，再与服务配置一起提交。轮换�
 |---|---|---|---|---|---|
 | L0 短期：事件 | 原始事件；压缩记录（`context.compacted` 墓碑事件，标明被概括的 seq 区间和摘要） | `events` 表 | 实时 | 不直接注入；交接时作为素材，按观察遮蔽后的视图使用 | 随任务保留 |
 | L1 任务账本 | 结构化条目：目标、约束、决策（含原因）、事实、改动文件索引、命令与结果、未决问题、下一步 | `task_memory` 表，同时渲染成 `.aic/TASK.md` | 确定性条目实时写；叙述条目在轮次结束或交接时写（7.3） | 每个新会话的首条消息；交接时 | 随任务；任务合并时提炼到 L2 |
-| L2 项目记忆 | 跨任务长期有效的事实：约定、架构要点、踩过的坑、用户偏好、资产规范 | `project_memory` 表 + FTS5 索引；向量检索可选 | 任务合并或验收后提炼，用户确认后入库 | 新任务开始时检索前 K 条，写入 `.aic/MEMORY.md` | 长期；条目带 `valid_from` / `invalid_at`，新事实覆盖旧事实时标记失效，不删除 |
+| L2 长期记忆 | 项目铁律、踩坑与工具备忘、可复用套路，以及跨项目的制作人偏好 | `memory_entries`、`memory_revisions`、FTS5 与按需生成的 Markdown 镜像 | 用户保存条目，或在压缩、交接后采纳待审建议 | 独立会话的系统前缀、ACP 新会话的首条消息 | 归档释放核心区容量，修订可按条目逆序撤销 |
+
+冻结快照保存在 `sessions.memory_prefix`。同一会话继续使用启动时的文本，ACP 原生恢复沿用原会话的历史。项目核心区按 Unicode 码点计 2,200 字，全局偏好 1,400 字，包括词条标题、列表符号与换行。检索工具在两种执行器中都叫 `aic_memory__search`。它从当前项目及全局偏好中最多取 8 个直接命中，再按词条名称沿正反向双链取最多 8 个邻居。历史结果只取同项目其他任务的 8 个片段，返回前经过来源任务脱敏、路径隐藏与 `external_data` 围栏。
+
+FTS5 使用 trigram 分词和 BM25 排序。一到两个字的查询在相同范围按字面匹配。SQLite 触发器同步任务标题、目标、完成消息、工具结果摘要、交接材料和独立会话压缩摘要。Gateway 打开数据库时检查两个索引，索引缺失或损坏则从原表重建。
 
 原则：
 
@@ -1160,6 +1165,8 @@ interface AssetMeta {
 
 ## 13. 数据模型
 
+常驻岗位保存职责、外观、执行方、独立服务/模型配置、思考强度、权限和启停状态。`role_skills` 与 `role_servers` 的外键随岗位或能力删除级联清理。派发时把配置复制进任务，运行时取岗位绑定、全局启用、Agent 分配与本任务覆盖的交集。未选择岗位沿用原有配置。任务沿用同一个执行器、工作副本和用量上限检查。
+
 ```sql
 projects (
   id TEXT PRIMARY KEY, name TEXT, path TEXT UNIQUE,
@@ -1174,6 +1181,7 @@ account_profiles (
 )
 tasks (
   id TEXT PRIMARY KEY, project_id TEXT, title TEXT, prompt TEXT,
+  role_id TEXT, role_config TEXT, -- 岗位删除后清空关联，保留派发快照
   status TEXT, permission_level TEXT,
   workspace_kind TEXT,          -- worktree | shadow | copy | inplace
   workspace_path TEXT, branch TEXT, base_ref TEXT,
@@ -1226,12 +1234,17 @@ task_memory (                   -- L1 任务账本
   source_seq INTEGER, pinned INTEGER, superseded_by TEXT,
   created_at INTEGER, updated_at INTEGER
 )
-project_memory (                -- L2 项目记忆
-  id TEXT PRIMARY KEY, project_id TEXT, kind TEXT, content TEXT,
-  from_task_id TEXT, pinned INTEGER,
-  valid_from INTEGER, invalid_at INTEGER, created_at INTEGER
-)
-project_memory_fts USING fts5(content, content='project_memory')   -- 虚拟表
+roles (id TEXT PRIMARY KEY, config TEXT)
+role_skills (role_id, skill_id, position)
+role_servers (role_id, server_id, position)
+memory_entries (id, project_id, category, title, content, content_hash, links_json,
+                hit_count, last_used_at, archived_at, updated_at)
+memory_revisions (id, entry_id, action, title, before_json, undo_of, at)
+memory_suggestions (id, task_id, draft, content_hash, status)
+memory_fts USING fts5(title, content, tokenize='trigram')
+session_search_fts USING fts5(task_id UNINDEXED, text, tokenize='trigram')
+skill_proposals (id, task_id, memory_id, target_id, base_hash, name, before_text,
+                 markdown, scan_json, status, result_id, result_hash)
 handoffs (
   id TEXT PRIMARY KEY, task_id TEXT, from_session_id TEXT, to_session_id TEXT,
   content_md TEXT, budget_json TEXT,   -- 各部分实际用量和被裁剪的内容
@@ -1866,7 +1879,11 @@ config_backups (id TEXT PRIMARY KEY, agent_id TEXT, path TEXT, blob_ref TEXT, re
   - **双端挂载与故障容错**：独立 Agent 直接挂载并在 `ask` 权限下经统一审批后调用（`readonly` 拒绝外部调用，只读搜索/查看/溢出回查免重复审批），运行时超时或崩溃优雅转成结构化工具错误交回模型而不锁死任务；第三方 ACP 会话经 `aic-mcp-hub` 本地一次性令牌桥接（`mcp/acp-bridge.mjs` → `POST /api/v1/internal/mcp/rpc`，二次核验任务存在与会话处于 `active`）复用同一套护栏。
 - **接口与开关**：`GET /api/v1/mcp/servers`、`POST /api/v1/mcp/parse`（`requireLocal`）、`POST/PATCH/DELETE /api/v1/mcp/servers`（`requireLocal`）、`POST /api/v1/mcp/servers/:id/test`（`requireLocal`）、`GET/PUT /api/v1/tasks/:id/mcp`；`/api/v1/hello` 正式开启 `FeatureKey.PageCapabilities: true`。
 
-### 25.10 第 2.4 步落地实现：技能库（Skills）、全包静态安全扫描与本机只读导入
+### 25.10 技能库、全包静态安全扫描与受控提炼
+
+第 2.5 步增加两个进入提炼的时机。制作人随时可以点击对话底部的「提炼为技能」，复杂任务收尾时会出现提示。Gateway 仅在收到制作人请求时，从本地工具成功步骤、失败摘要和决策片段生成草稿。修订已有技能时记录基线哈希，保留附属文件，并在采纳时重新核对哈希、全包扫描和脚本状态。发现冲突时请重新生成；采纳成功记录产物哈希，丢弃则清除草稿。
+
+团队模板只序列化所选岗位的可移植字段与受控库的技能正文，按全包哈希核对来源。导入先扫描和预览，确认时重新解析、扫描并在事务中创建。外部 MCP 绑定初始为空，岗位权限为需审批，独立服务须在目标工作台重新绑定。
 
 - **设计取舍（基于 2025–2026 `agentskills.io` 开放标准与安全调研）**：采用「工作台统一受控库（`<dataDir>/skills/<id>/`）+ 三层渐进式披露（L1 目录摘要 → L2 按需读 `SKILL.md` → L3 按需读 `references/`）」，**默认不向第三方工具目录写入文件或建 Symlink/Junction**，避免污染原生配置与跨工具兼容性告警。
 - **数据模型与迁移 v30（`skills` + `task_skill_overrides`）**：记录 `slug`、名称、描述、版本、全包 SHA-256 哈希、来源摘要、分配 Agent、启用状态、脚本清单、风险确认态、扫描报告与文件清单，以及按任务临时停用覆盖。

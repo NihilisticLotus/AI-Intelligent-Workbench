@@ -7,6 +7,8 @@ import { setPref, usePref } from '../state/prefs';
 import { taskStatusLabel } from '../lib/format';
 import type { EventEnvelope } from '@aic/protocol';
 import { Stream } from './Chat';
+import { FeatureKey } from '@aic/protocol';
+import { TaskLessonsPanel } from './task-lessons';
 import { Composer } from './Composer';
 import { Resizer, SidePanel } from './SidePanel';
 import { ErrorNotice, StatusMark, toastErrorOf } from './ui';
@@ -21,6 +23,7 @@ export function TaskView({ taskId, active = true }: { taskId: string; active?: b
   const task = useApp((s) => s.tasks[taskId]);
   const log = useApp((s) => s.logs[taskId] ?? EMPTY);
   const history = useApp((s) => s.history[taskId]);
+  const learning=useApp(s=>s.hello?.features[FeatureKey.RoleLearning]);
   const approvals = useApp((s) => s.approvals);
   const sideOpen = usePref('sideOpen');
 
@@ -65,6 +68,7 @@ export function TaskView({ taskId, active = true }: { taskId: string; active?: b
             {history === 'error' ? <div style={{ padding: '0 var(--sp-5)' }}><ErrorNotice error={{ code: 'client.history', message: '对话记录没有载入完整', hint: '刷新页面再试一次。', actions: [{ label: '刷新页面', action: 'reload' }] }} /></div> : null}
             <Stream task={task} items={items} loading={history !== 'done'} active={active} onOpenPlan={() => openDetail('plan')} />
             {task.agent === 'independent' ? <IndependentTaskPanel task={task} /> : null}
+            {learning&&<TaskLessonsPanel key={'lessons-'+task.id} task={task} version={log.findLast(e=>e.type==='task.updated'||e.type==='handoff.progress')?.seq??0}/>}
             <Composer key={task.id} task={task} pending={pending} config={config} blocking={blocking} />
           </section>
         </div>

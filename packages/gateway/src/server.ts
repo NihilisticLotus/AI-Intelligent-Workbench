@@ -32,6 +32,7 @@ import type { readMetadataJson } from './independent/metadata-http';
 import { TaskService } from './tasks';
 import { MonitorService } from './monitor';
 import { McpHub } from './mcp/hub';
+import { LongMemory } from './long-memory';
 import { SkillService } from './skills/service';
 import { HistoryAccess } from './handoff/history-access';
 import { HandoffExecution } from './handoff/execution';
@@ -296,6 +297,9 @@ async function startGateway(opts: GatewayOptions, dataDir: string, lock: Instanc
   mcp.skills = skills;
   independentRuntime.mcp = mcp;
   independentRuntime.skills = skills;
+  const longMemory=new LongMemory(db,secrets);
+  independentRuntime.longMemory=longMemory;
+  mcp.longMemory=longMemory;
   tasks.mcp = mcp;
   const monitor = new MonitorService(db, {
     events,
@@ -330,13 +334,14 @@ async function startGateway(opts: GatewayOptions, dataDir: string, lock: Instanc
   const accessConfirmation = new AccessConfirmation(db, auth, events, lanPairing, accessAudit, log, opts.accessConfirmationTtlMs);
 
   const services: Services = {
-    db, attachments, independent, independentDiscovery, independentRuntime, lastExit, auth, events, agents, agentSvc, profiles, secrets, processes, projects, groups, tasks, monitor, mcp, skills, workspaces,
+    db, attachments, independent, independentDiscovery, independentRuntime, lastExit, auth, events, agents, agentSvc, profiles, secrets, processes, projects, groups, tasks, monitor, mcp, skills, longMemory, workspaces,
     history, port: () => port, lan, lanPairing, accessAudit, accessConfirmation,
     machine: { id: machineId, name: hostname(), os: process.platform === 'win32' ? 'windows' : process.platform },
     version: VERSION,
     bootId,
   };
 
+  longMemory.historyRedactor=id=>outgoingRedactor(services,id);
   tasks.cleanSummary = async (id,body,environment) => {
     const {clean}=await outgoingRedactor(services,id,undefined,environment);
     return limitTaskSummary(await clean(body));

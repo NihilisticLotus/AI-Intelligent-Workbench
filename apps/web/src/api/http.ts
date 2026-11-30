@@ -341,7 +341,7 @@ export class HttpClient {
   moveTaskQueue(id: string, position: number) { return this.request('POST', `/tasks/${encodeURIComponent(id)}/queue`, { body: { position }, parse: oneOf(Task) }); }
   deleteTask(id:string) {return this.request('DELETE',`/tasks/${encodeURIComponent(id)}`,{parse:oneOf(OkResult)});}
   createTask(body: {
-    projectId: string; groupId: string | null; prompt: string; title?: string;
+    projectId: string; groupId: string | null; prompt: string; title?: string; roleId?: string;
     agent: string; model: string | null; effort: string | null; permission: string;
     /** 1.2：不传或 null 表示用该 Agent 的默认账号 */
     profileId?: string | null; deferPrompt?: boolean; attachments?: string[];

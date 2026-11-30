@@ -24,25 +24,28 @@ export class SideChat {
       const signal=AbortSignal.any([requestSignal,AbortSignal.timeout(60_000)]);
       const {clean}=await outgoingRedactor(s,taskId);
       const quote=await clean(body.quote);
+      const file=body.file ? await clean(body.file) : null;
       const question=await clean(body.question);
-      const previous=this.list(taskId).slice(-6).map(q=>[q.question,q.answer]);
-      // 索引在消息完成时已合并流式片段，侧聊只读取已确认的最近发言。
-      const rows=s.db.all<{type:string;text:string}>(`SELECT e.type,f.text FROM events e JOIN session_search_fts f ON f.rowid=e.seq
-        WHERE e.task_id=? AND e.replay=0 AND e.type IN ('message.user','message.done') ORDER BY e.seq DESC LIMIT 24`,taskId);
+      const previous=await Promise.all(this.list(taskId).slice(-6).map(q=>Promise.all([clean(q.question),clean(q.answer)])));
+      const rows=s.events.completedMessages(taskId,24,0,true);
+      const recent=await Promise.all(rows.map(async row=>({...row,text:clipBytes(await clean(row.text),4000)})));
       let patch='';
       if (body.file) {
         const diff=await s.tasks.workspaceOperation(taskId,m=>m.fileDiff(taskId,body.file!));
         if (!diff.patch) throw Errors.badRequest('这个文件没有可引用的文本差异');
-        patch=await clean(clipBytes(diff.patch,12000),body.file);
+        patch=clipBytes(await clean(diff.patch,body.file),12000);
       }
-      const reference=wrapProvenance('external_data','任务只读摘录',await clean(clipBytes(JSON.stringify({目标:task.prompt,近期对话:rows.reverse(),侧聊历史:previous,引用:quote,文件差异:patch}),32000)));
+      // 制作人明确选择的材料单列，历史再长也不能挤掉选区或文件差异。
+      const selected=JSON.stringify({引用:clipBytes(quote,12000),文件:file,文件差异:patch});
+      const history=JSON.stringify({目标:await clean(task.prompt),近期对话:recent,侧聊历史:previous});
+      const reference=wrapProvenance('external_data','任务只读摘录',selected+'\n'+clipBytes(history,Math.max(1000,32000-Buffer.byteLength(selected))));
       let model:string,answer='';
       if (task.agent==='fake') {
         s.monitor.assertCanStartTurn('fake','manual',undefined,taskId);
         model='离线演示';
         const conn=await s.agents.get('fake')!.spawn({cwd:'.',model:null,effort:null,permission:'readonly',
           host:{requestPermission:async()=>({outcome:'cancelled'}),update:u=>{if (u.kind==='message') answer+=u.text;}}});
-        try { await conn.prompt({text:'侧聊演示 '+JSON.stringify({question,quote:quote||body.file||task.title})},signal); }
+        try { await conn.prompt({text:'侧聊演示 '+JSON.stringify({question,quote:quote||file||task.title})},signal); }
         finally { await conn.close(); }
       } else {
         const selection=s.tasks.handoffs!.settings().summaryModel;
@@ -57,7 +60,7 @@ export class SideChat {
       }
       signal.throwIfAborted();
       if (!answer.trim()) throw Errors.invalidState('没有收到侧聊答复，请重试');
-      const entry=SideAnswer.parse({id:newId('side'),question,quote,file:body.file??null,answer:await clean(answer),model});
+      const entry=SideAnswer.parse({id:newId('side'),question,quote,file,answer:await clean(answer),model});
       s.db.run('INSERT INTO side_threads(id,task_id,entry) VALUES(?,?,?)',entry.id,taskId,JSON.stringify(entry));
       return entry;
     } catch (error) {

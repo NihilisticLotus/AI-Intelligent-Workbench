@@ -1,6 +1,7 @@
 import { CreateTaskBody, Room, RoomReply, type CreateRoom, type Role, type RoomTurn } from '@aic/protocol';
 import type { Services } from './services';
 import { getRole } from './roles';
+import { clipBytes } from './handoff/budget';
 import { taskFiles } from './task-files';
 import { Errors, newId } from './util';
 import { wrapProvenance } from './security/provenance';
@@ -45,7 +46,9 @@ export class Rooms {
   start(taskId:string,input:RoomTurn) {
     const room=this.get(taskId);
     if (!room) throw Errors.notFound('找不到讨论室');
-    if (this.active.has(taskId) || ['running','queued','waiting','merged','discarded'].includes(this.s.tasks.get(taskId).status)) throw Errors.invalidState('当前任务不能开始新一轮讨论');
+    const parent=this.s.tasks.get(taskId);
+    if (parent.workspace?.state!=='ready') throw Errors.invalidState('请先处理主任务的工作副本，再开始讨论');
+    if (this.active.has(taskId) || ['running','queued','waiting','merged','discarded'].includes(parent.status)) throw Errors.invalidState('当前任务不能开始新一轮讨论');
     if (input.targetId && !room.members.some(m=>m.id===input.targetId)) throw Errors.badRequest('点名岗位必须是本室成员');
     const round=new RoomRound(this.s,room,input);
     this.active.set(taskId,round);
@@ -60,7 +63,11 @@ export class Rooms {
     return round && round.id===link?.round_id ? round : undefined;
   }
   busy(taskId:string) { return !!this.activeRound(taskId); }
-  cancel(taskId:string) { this.activeRound(taskId)?.stop('cancelled','制作人已停止本轮讨论'); }
+  cancel(taskId:string) {
+    const round=this.activeRound(taskId);
+    round?.stop('cancelled','制作人已停止本轮讨论');
+    return round?.done;
+  }
   async close() {
     const rounds=[...this.active.values()];
     rounds.forEach(r=>r.stop('cancelled','服务关闭，本轮已停止'));
@@ -71,7 +78,7 @@ export class Rooms {
 class RoomRound {
   readonly id=newId('round');
   done?:Promise<void>;
-  private stopped=false;
+  private stopped?:{state:'cancelled'|'paused';note:string};
   private tasks=new Set<string>();
   private requests=new Set<string>();
   private results=new Set<string>();
@@ -83,9 +90,8 @@ class RoomRound {
   }
   stop(state:'cancelled'|'paused',note:string) {
     if (this.stopped) return;
-    this.stopped=true;
-    this.s.db.run('UPDATE room_rounds SET state=?,note=? WHERE id=?',state,note,this.id);
-    for (const id of this.tasks) void this.s.tasks.cancel(id);
+    this.stopped={state,note};
+    for (const id of this.tasks) this.s.tasks.abortTurn(id);
   }
   private check() { if (this.stopped) throw Errors.invalidState('讨论已停止'); }
   private progress(advanced:boolean) {
@@ -106,25 +112,28 @@ class RoomRound {
       +(mayDelegate?'确需拆单时用 delegates 数组，每项含 roleId 与 prompt，可设 parallel 为 true。':'本次仅发言，不可转派。');
     const after=this.s.events.lastSeq();
     const content=instruction+'\n协作输入 '+JSON.stringify(context);
-    await this.s.tasks.roomTurn(taskId,wrapProvenance('delegated','讨论室调度',content),taskId!==this.room.taskId || stage==='汇总' || this.posts.length>0);
+    await this.s.tasks.roomTurn(taskId,wrapProvenance('delegated','讨论室调度',content),stage==='汇总' || this.posts.length>0);
     this.check();
-    const last=this.s.db.get<{payload:string}>("SELECT payload FROM events WHERE task_id=? AND replay=0 AND type='message.done' AND seq>? ORDER BY seq DESC LIMIT 1",taskId,after);
-    const message=last ? JSON.parse(last.payload) as {messageId:string;text?:string}:null;
-    const raw=message?.text ?? (message ? this.s.db.all<{text:string}>("SELECT json_extract(payload,'$.text') AS text FROM events WHERE task_id=? AND replay=0 AND seq>? AND type='message.delta' AND json_extract(payload,'$.messageId')=? ORDER BY seq",taskId,after,message.messageId).map(r=>r.text).join(''):'');
-    const reply=decodeRoomReply(raw);
+    const reply=decodeRoomReply(this.s.events.completedMessages(taskId,1,after)[0]?.text ?? '');
     const changes=await this.s.tasks.workspaceOperation(taskId,m=>m.diff(taskId));
     const paths=new Set([...changes.files.map(f=>f.path),...taskFiles(this.s.db,taskId).map(f=>f.path)]);
     const clean=await this.s.longMemory.historyCleaner(taskId);
     const files=await Promise.all([...paths].slice(0,100).map(path=>clean(path)));
     for (const order of reply.delegates) order.prompt=await clean(order.prompt);
-    const result=await clean(reply.question || reply.summary);
+    const result=await clean(reply.question ?? reply.summary ?? '');
     this.check();
     this.posts.push({taskId,roleId,text:result,kind:reply.question?'question':stage==='汇总'?'summary':'reply',files});
     this.s.db.run('UPDATE room_rounds SET posts=? WHERE id=?',JSON.stringify(this.posts),this.id);
-    if (reply.question) throw Errors.invalidState('岗位需要制作人决定：'+result);
-    const key=normalize(result+' '+files.join(' '));
-    this.progress(reply.progress && !!key && !this.results.has(key));
-    this.results.add(key);
+    if (reply.question) {
+      this.s.tasks.roomStatus(taskId,'paused');
+      throw Errors.invalidState('岗位需要制作人决定：'+result);
+    }
+    // 固定名单会审与最终汇总有明确终点；只有自动拆出的工作计入无进展熔断。
+    if (stage==='讨论' && mayDelegate) {
+      const key=normalize(result+' '+files.join(' '));
+      this.progress(reply.progress && !!key && !this.results.has(key));
+      this.results.add(key);
+    }
     if (reply.delegates.length && !mayDelegate) throw Errors.invalidState('本轮没有开放继续委派，已停止');
     return reply;
   }
@@ -152,11 +161,11 @@ class RoomRound {
       },
     });
     this.check();
-    if (!child.workspace || !['worktree','copy'].includes(child.workspace.kind)) throw Errors.invalidState('子任务工作副本尚未就绪');
+    if (child.workspace?.state!=='ready' || !['worktree','copy'].includes(child.workspace.kind)) throw Errors.invalidState('子任务工作副本尚未就绪');
     const result=await this.speak(child.id,order.roleId,order.prompt,'讨论',allowSplit);
     if (result.delegates.length) {
       await this.dispatch(child.id,[...path,order.roleId],result);
-      await this.speak(child.id,order.roleId,this.material(order.prompt),'汇总',false);
+      await this.speak(child.id,order.roleId,this.material(order.prompt,child.id),'汇总',false);
       this.s.tasks.roomStatus(child.id,'review');
     }
   }
@@ -166,8 +175,26 @@ class RoomRound {
     const results=await Promise.allSettled(reply.delegates.map(o=>run(o).catch(err=>{this.stop('paused',err instanceof Error?err.message:'委派失败');throw err;})));
     const failure=results.find(r=>r.status==='rejected'); if (failure?.status==='rejected') throw failure.reason;
   }
-  private material(topic:string) {
-    return topic+'\n岗位发言与文件改动（引用）\n'+JSON.stringify(this.posts.map(p=>({岗位:p.roleId,结论:p.text,文件:p.files}))).slice(0,48000);
+  private material(topic:string,parentId=this.room.taskId) {
+    let posts=this.posts;
+    if (parentId!==this.room.taskId) {
+      const children=this.s.db.all<{task_id:string}>('SELECT task_id FROM task_links WHERE round_id=? AND parent_id=?',this.id,parentId);
+      const scope=new Set([parentId,...children.map(child=>child.task_id)]);
+      posts=posts.filter(post=>scope.has(post.taskId));
+    }
+    // 给每次发言留出份额；裁剪字段后再编码，末位岗位和 JSON 边界都能保留。
+    const share=Math.floor(48000/Math.max(1,posts.length))-2;
+    const notes=posts.map(post=>{
+      const note={岗位:post.roleId,结论:post.text,文件:post.files};
+      for (let budget=Math.floor(share/2);JSON.stringify(note).length>share;budget=Math.floor(budget/2)) {
+        note.结论=clipBytes(post.text,budget);
+        let used=0;
+        note.文件=post.files.filter(file=>{used+=JSON.stringify(file).length+1;return used<=budget;});
+        if(note.文件.length<post.files.length)note.文件.push('…（其余文件已省略）');
+      }
+      return note;
+    });
+    return topic+'\n岗位发言与文件改动（引用）\n'+JSON.stringify(notes);
   }
   async run() {
     const {taskId,leadId,members}=this.room;
@@ -197,6 +224,7 @@ class RoomRound {
         if (id!==taskId && ['waiting','draft'].includes(this.s.tasks.get(id).status)) this.s.tasks.roomStatus(id,'paused');
       }
       this.s.tasks.roomStatus(taskId,this.stopped?'paused':'review');
+      if (this.stopped) this.s.db.run('UPDATE room_rounds SET state=?,note=? WHERE id=?',this.stopped.state,this.stopped.note,this.id);
     }
   }
 }

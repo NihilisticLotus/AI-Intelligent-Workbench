@@ -150,7 +150,7 @@ export class TaskService {
   private pending = new Map<string, PendingApproval>();
   private turns = new Set<Promise<void>>();
   private taskTurns = new Map<string, Promise<void>>();
-  roomLifecycle?: { busy(id:string):boolean; cancel(id:string):void; close():Promise<void> };
+  roomLifecycle?: { busy(id:string):boolean; cancel(id:string):Promise<void>|undefined; close():Promise<void> };
 
   private roomManaged(id:string) {
     return !!this.db.get('SELECT task_id FROM rooms WHERE task_id=? UNION ALL SELECT task_id FROM task_links WHERE task_id=?',id,id);
@@ -1505,12 +1505,12 @@ export class TaskService {
     return this.prompt(taskId,'',[],target,confirmation,id,restoreRevision!==undefined?{checkpoint:checkpoint!,revision:restoreRevision}:undefined);
   }
 
+  abortTurn(taskId: string) { this.turnAborts.get(taskId)?.abort(); }
+
   async cancel(taskId: string): Promise<void> {
     this.getRow(taskId);
-    this.roomLifecycle?.cancel(taskId);
-    const abort = this.turnAborts.get(taskId);
-    if (!abort) return; // 没在执行，取消视为成功（幂等）
-    abort.abort();
+    this.abortTurn(taskId);
+    await this.roomLifecycle?.cancel(taskId);
   }
 
   /** 独立任务的配置 / 恢复操作在整个异步收尾期间占住任务，防止并发发送。 */

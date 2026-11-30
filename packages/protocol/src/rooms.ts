@@ -14,10 +14,10 @@ export const RoomTurn = z.object({
 }).strict().refine(t => (!t.split || t.mode === 'lead') && (t.mode === 'mention') === !!t.targetId, '请选择对应的发言岗位和规则');
 export type RoomTurn = z.infer<typeof RoomTurn>;
 export const RoomReply = z.object({
-  summary: z.string().trim().max(16000), question: text.optional(), progress: z.boolean().default(true),
+  summary: z.string().trim().max(16000).optional(), question: text.optional(), progress: z.boolean().default(true),
   delegates: z.array(z.object({roleId:id, prompt:text}).strict()).max(7).default([]),
   parallel: z.boolean().default(false),
-}).strict();
+}).strict().refine(r => r.summary !== undefined || !!r.question, '请返回结论或给制作人的具体问题');
 export type RoomReply = z.infer<typeof RoomReply>;
 export const Room = z.object({
   taskId:id, title:z.string(), leadId:id, members:z.array(z.object({id,name:z.string()})),

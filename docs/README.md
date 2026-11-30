@@ -6,8 +6,8 @@
 
 | 文档 | 说明 |
 |---|---|
-| [design/design.md](design/design.md) | 架构设计 v0.4.76：岗位、冻结记忆、受控技能提炼与团队模板；1.7 手机真机闭环及远程拒绝文案/副本报错分类修复；第二阶段 2.4 能力中心（下）技能库；2.3 / 2.3-R MCP 工具管家；2.2 监控告警与花费上限阀门；2.1 网络安全基线与防注入围栏 |
-| [design/ui-design.md](design/ui-design.md) | 界面设计 v0.3.57：岗位抽屉、记忆面板、技能草稿审核与团队预览；项目设置与工作区远程拒绝就近红框与浮窗提示；能力中心 MCP 与技能包双标签及任务右侧连接开关；2.2 监控页；2.1 安全防护状态卡片 |
+| [design/design.md](design/design.md) | 架构设计 v0.4.78：讨论室委派、权限继承与侧聊隔离；岗位、冻结记忆、受控技能提炼与团队模板；1.7 手机真机闭环及远程拒绝文案/副本报错分类修复；第二阶段 2.4 能力中心（下）技能库；2.3 / 2.3-R MCP 工具管家；2.2 监控告警与花费上限阀门；2.1 网络安全基线与防注入围栏 |
+| [design/ui-design.md](design/ui-design.md) | 界面设计 v0.3.59：讨论室、子岗位请示与侧聊草稿；岗位抽屉、记忆面板、技能草稿审核与团队预览；项目设置与工作区远程拒绝就近红框与浮窗提示；能力中心 MCP 与技能包双标签及任务右侧连接开关；2.2 监控页；2.1 安全防护状态卡片 |
 | [prototype/index.html](prototype/index.html) | 可点击原型（双击打开）：工作台、看板、Agent、资产、生成、自动化、监控、能力 |
 
 ## 调研
@@ -39,7 +39,7 @@
 | 目录 | 说明 |
 |---|---|
 | [acceptance/](acceptance/) | 每一步的验收记录 |
-| [acceptance/step-2.6.md](acceptance/step-2.6.md) | 三种讨论发言规则、受控委派、侧聊隔离及离线浏览器验收 |
+| [acceptance/step-2.6.md](acceptance/step-2.6.md) | 三种发言规则、权限继承、父任务取消、侧聊隔离及独立复审的离线浏览器证据 |
 | [acceptance/step-2.5.md](acceptance/step-2.5.md) | 常驻岗位、四分类记忆、技能提案和团队模板的离线门禁、浏览器验收及独立复审 |
 | [acceptance/step-2.4.md](acceptance/step-2.4.md) | 2026-11-27 第二阶段第 2.4 步通过：能力中心（下）技能库（Skills）、全包静态安全扫描、凭据路径防火墙本机只读导入、三层渐进式披露与深浅/390×844 浏览器实操验收，1,304 / 5 |
 | [acceptance/step-2.3.md](acceptance/step-2.3.md) | 2026-11-27 第二阶段第 2.3 / 2.3-R 步通过：能力中心（上）MCP 工具管家、常驻 Stdio 进程池、全局渐进式搜索、头尾截断与溢出分页回查、Streamable HTTP 与右侧连接面板实操验收，1,295 / 5 |
@@ -58,6 +58,7 @@
 | [ISSUE-0147](issues/ISSUE-0147-lan-pairing-qr.md) | 局域网扫码暂缓，保留地址与配对码流程 |
 | [ISSUE-0148](issues/ISSUE-0148-lan-port-test-exclusion.md) | Windows 回环顺延测试的相邻端口夹具 |
 | [ISSUE-0149](issues/ISSUE-0149-lan-phone-acceptance.md) · [ISSUE-0179](issues/ISSUE-0179-lan-uac-preflight.md) | 手机真机验收（2026-11-29 已通过关闭）与 Windows UAC 现场条件 |
+| [ISSUE-0192](issues/ISSUE-0192-room-review-and-side-chat.md) | 会审提前中止、汇总缺失、停止确认时序及侧聊重开 |
 | [ISSUE-0191](issues/ISSUE-0191-role-memory-and-team-review.md) | 岗位并发派发、记忆恢复、技能文件回滚与团队导入复审 |
 | [ISSUE-0189](issues/ISSUE-0189-lan-rejection-mobile-notice.md) · [ISSUE-0190](issues/ISSUE-0190-workspace-prep-error-classification.md) | 手机真机验收现场发现的远程拒绝主文案/就近红框提示与工作副本报错分类修复（已关闭） |
 | [ISSUE-0180](issues/ISSUE-0180-hello-worktree-feature-flag.md) | `/api/v1/hello` 的 `Worktrees`/`RealAgents`/`FsBrowse` 功能开关动态对齐（已于 2026-11-26 审查修复关闭） |

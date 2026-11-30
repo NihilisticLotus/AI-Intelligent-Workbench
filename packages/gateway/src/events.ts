@@ -59,6 +59,21 @@ export class EventStore {
     return rows.map(rowToEvent);
   }
 
+  /** 读取已完成的原文，先按会话合并片段，调用方脱敏后再生成摘录。 */
+  completedMessages(taskId:string,limit:number,after=0,includeUser=false) {
+    const rows=this.db.all<{seq:number;session_id:string|null;type:string;payload:string}>(`
+      SELECT seq,session_id,type,payload FROM events WHERE task_id=? AND replay=0 AND seq>?
+      AND type IN ('message.done'${includeUser?",'message.user'":''}) ORDER BY seq DESC LIMIT ?`,taskId,after,limit);
+    return rows.reverse().map(row=>{
+      const message=JSON.parse(row.payload) as {text?:string;messageId:string};
+      const text=message.text ?? this.db.all<{text:string}>(`
+        SELECT json_extract(payload,'$.text') AS text FROM events WHERE task_id=? AND session_id IS ?
+        AND replay=0 AND type='message.delta' AND seq>? AND seq<? AND json_extract(payload,'$.messageId')=? ORDER BY seq`,
+        taskId,row.session_id,after,row.seq,message.messageId).map(chunk=>chunk.text).join('');
+      return {type:row.type,text};
+    });
+  }
+
   lastSeq(): number {
     return Number(this.db.get<{ m: number | null }>('SELECT MAX(seq) AS m FROM events')?.m ?? 0);
   }

@@ -1,11 +1,11 @@
 import {createServer} from 'node:http';
-import {writeFileSync} from 'node:fs';
+import {existsSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {afterEach,beforeEach,expect,it,vi} from 'vitest';
-import { CreateMcpServerBody, CreateRoom, RoleInput, Room, type RoomReply } from '@aic/protocol';
+import { CreateMcpServerBody, CreateSkillBody, CreateRoom, RoleInput, Room, type RoomReply } from '@aic/protocol';
 import { getRole, saveRole } from '../src/roles';
 import { MemorySecretStore } from '../src/secrets';
-import { startGw,makeProject,type TestGw } from './helpers';
+import { startGw,makeProject,testGate,type TestGw } from './helpers';
 
 let gw:TestGw,token:string,project:string,ids:string[],root:string;
 const api=(method:string,path:string,body?:unknown)=>gw.api(method,path,{token,body});
@@ -26,10 +26,10 @@ async function finish() {
   await vi.waitFor(async()=>expect((await room()).rounds.at(-1)?.state).not.toBe('running'),{timeout:20000,interval:70});
   return (await room()).rounds.at(-1)!;
 }
-function replies(fn:(id:string,i:number)=>Partial<RoomReply>) {
+function replies(fn:(id:string,i:number,input:string)=>Partial<RoomReply>) {
   let count=0;
-  vi.spyOn(gw.gw.services.tasks,'roomTurn').mockImplementation(async id=>{
-    const r=fn(id,count++);
+  vi.spyOn(gw.gw.services.tasks,'roomTurn').mockImplementation(async (id,input)=>{
+    const r=fn(id,count++,input);
     gw.gw.services.events.append({taskId:id,sessionId:null,type:'message.done',data:{messageId:'fixture'+count,text:JSON.stringify({summary:'结论'+count,...r})}});
   });
 }
@@ -49,6 +49,60 @@ it('演示 Agent 实际执行三种发言规则、按岗位路由，子任务独
   await start({mode:'review'});const all=await finish();
   expect(all.posts.map(p=>p.roleId)).toEqual([...ids,ids[0]]);expect(all.posts.at(-1)?.kind).toBe('summary');
 },60000);
+it('会审允许岗位意见相同，名单中间的主理人仍在最后独立汇总',async()=>{
+  const r=await api('POST','/rooms',{projectId:project,title:'共识会审',roleIds:ids,leadId:ids[2]});
+  root=r.json.taskId;replies(()=>({summary:'同意按本轮验收条件执行',progress:false}));
+  await start({mode:'review'});const round=await finish();
+  expect(round.state,round.note).toBe('done');expect(round.posts.map(p=>p.roleId)).toEqual([...ids,ids[2]]);
+  expect(round.posts.at(-1)?.kind).toBe('summary');
+});
+it('主理人收到每一位岗位的长意见，汇总引用保留完整结构',async()=>{
+  let topic='';
+  replies((_,i,input)=>{
+    if(i===ids.length)topic=JSON.parse(input.match(/^协作输入 (.+)$/m)![1]!).topic;
+    return {summary:'开头'+i+'甲'.repeat(15800)+'收尾'+i};
+  });
+  await start({mode:'review'});const round=await finish();
+  expect(round.state,round.note).toBe('done');
+  const notes=JSON.parse(topic.split('岗位发言与文件改动（引用）\n').at(-1)!);
+  expect(notes.map((p:{岗位:string})=>p.岗位)).toEqual(ids);
+  for(let i=0;i<ids.length;i++)expect(notes[i].结论).toMatch(new RegExp('开头'+i+'[\\s\\S]*收尾'+i));
+});
+it('额度耗尽仍允许制作人点名，自动拆出的子任务在启动前被拦截',async()=>{
+  const s=gw.gw.services;
+  s.monitor.upsertRule({scope:'global',agent:null,period:'daily',maxTokens:1,maxCostMicros:null,currency:'USD',enforcement:'block_unattended',enabled:true});
+  await start({});expect((await finish()).state).toBe('done');
+  await start({mode:'mention',targetId:ids[1]});expect((await finish()).state).toBe('done');
+  await start({split:true});const r=await finish();
+  expect(r.state).toBe('paused');expect(r.note).toContain('上限');
+  for(const child of r.children)expect(s.db.get('SELECT id FROM sessions WHERE task_id=?',child.taskId)).toBeUndefined();
+},30000);
+it('子岗位汇总只读取本支结论，主理人能看到所有分支',async()=>{
+  const order=(i:number)=>({roleId:ids[i]!,prompt:'核对岗位 '+i});
+  let branch='',final='';
+  replies((_,i,input)=>{
+    if(i===0)return {delegates:[order(1),order(2)]};
+    if(i===1)return {summary:'独立分支独有意见'};
+    if(i===2)return {delegates:[order(3)]};
+    if(i===3)return {summary:'孙岗位独有意见'};
+    if(i===4)branch=input;else final=input;
+    return {};
+  });
+  await start({split:true});const r=await finish();expect(r.state,r.note).toBe('done');
+  expect(branch).toContain('孙岗位独有意见');expect(branch).not.toContain('独立分支独有意见');
+  expect(final).toContain('独立分支独有意见');expect(final).toContain('孙岗位独有意见');
+});
+it('两项不同的自动委派都报告无进展时暂停',async()=>{
+  replies((_,i)=>i===0?{delegates:ids.slice(1).map(roleId=>({roleId,prompt:'核对各自职责'}))}:{progress:false});
+  await start({split:true});const r=await finish();
+  expect(r.state).toBe('paused');expect(r.note).toContain('两次没有新进展');expect(r.children).toHaveLength(2);
+});
+it('父副本等待确认时，点名发言也须先等待制作人处理',async()=>{
+  const s=gw.gw.services;
+  s.db.run("INSERT INTO workspace_preparations(task_id,state,defer_prompt) VALUES (?,'confirmation_required',1)",root);
+  const res=await api('POST','/tasks/'+root+'/room',{text:'请评审',mode:'mention',targetId:ids[1]});
+  expect(res.status).toBe(409);expect((await room()).rounds).toHaveLength(0);
+});
 it('父岗位和子岗位取挂载交集，祖先停用工具后已建子任务同步失去授权',async()=>{
   const s=gw.gw.services;
   const shared=await s.mcp.create(CreateMcpServerBody.parse({name:'共用工具',transport:'stdio',command:'node',args:['--version'],enabled:true}));
@@ -56,12 +110,22 @@ it('父岗位和子岗位取挂载交集，祖先停用工具后已建子任务�
   for(const [i,servers] of [[0,[shared.id]],[1,[shared.id,extra.id]]] as const){
     const {id,...config}=getRole(s.db,ids[i]!);saveRole(s.db,{...config,serverIds:[...servers]},id);
   }
+  const skill=s.skills.create(CreateSkillBody.parse({name:'公共验收表',markdown:'逐项核对表格'}));
+  for(const roleId of ids.slice(0,3)){
+    const role=getRole(s.db,roleId!);saveRole(s.db,{...role,skillIds:[skill.id]},role.id);
+  }
   const r=await api('POST','/rooms',{projectId:project,title:'权限交集',roleIds:ids,leadId:ids[0]});
   root=r.json.taskId;
   await start({mode:'mention',targetId:ids[1]});const child=(await finish()).children[0]!.taskId;
   const effective=()=>s.mcp.taskConnections(child,'fake').servers.filter(v=>v.activeForTask).map(v=>v.id);
   expect(effective()).toEqual([shared.id]);s.mcp.setTaskOverrides(root,'fake',[shared.id]);expect(effective()).toEqual([]);
   s.mcp.setTaskOverrides(child,'fake',[]);expect(effective()).toEqual([]);
+  replies((_,i)=>i<2?{delegates:[{roleId:ids[i+1]!,prompt:'第'+i+'层验收'}]}:{});
+  await start({split:true});const round=await finish(),grandchild=round.children[1]!;
+  expect(grandchild).toMatchObject({parentId:round.children[0]!.taskId,permission:'readonly'});
+  expect(s.skills.activeSkillsFor(grandchild.taskId,'fake').map(k=>k.id)).toEqual([skill.id]);
+  s.skills.setTaskOverrides(root,'fake',[skill.id]);s.skills.setTaskOverrides(grandchild.taskId,'fake',[]);
+  expect(s.skills.activeSkillsFor(grandchild.taskId,'fake')).toEqual([]);
 });
 it('同一轮最多六次，重复请求去重并在连续两次无进展后请示',async()=>{
   replies((id,i)=>id===root&&i===0?{delegates:Array.from({length:7},(_,n)=>({roleId:ids[1]!,prompt:'验收'+n}))}:{});
@@ -71,31 +135,95 @@ it('同一轮最多六次，重复请求去重并在连续两次无进展后请�
   await start({split:true});r=await finish();expect(r.children).toHaveLength(1);expect(r.note).toContain('两次没有新进展');
 },60000);
 it.each(['cycle','depth','human'] as const)('委派保护 %s',async kind=>{
-  replies((_,i)=>kind==='human'&&i===1?{question:'预算应由谁批准？'}:{delegates:[{roleId:ids[kind==='cycle'&&i===1?0:i+1]!,prompt:'评审'+i}]});
+  replies((_,i)=>kind==='human'&&i===1?{summary:undefined,question:'预算应由谁批准？'}:{delegates:[{roleId:ids[kind==='cycle'&&i===1?0:i+1]!,prompt:'评审'+i}]});
   await start({split:true});const r=await finish();
   expect(r.state).toBe('paused');expect(gw.gw.services.tasks.get(root).status).toBe('paused');
   expect(r.children).toHaveLength(kind==='depth'?2:1);
   expect(r.note).toContain(kind==='human'?'预算应由谁批准':kind==='cycle'?'循环':'两层');
-  if(kind==='human') expect(r.posts.at(-1)?.kind).toBe('question');
+  if(kind==='human') {
+    expect(r.posts.at(-1)?.kind).toBe('question');expect(r.children[0]?.status).toBe('paused');
+  }
 });
+it('子岗位的实际写入由继承权限裁决，父任务停止时撤销未决审批',async()=>{
+  const s=gw.gw.services,adapter=s.agents.get('fake')!,spawn=adapter.spawn.bind(adapter);
+  const file='评审结论.txt';
+  vi.spyOn(adapter,'spawn').mockImplementation(async options=>{
+    const conn=await spawn(options),prompt=conn.prompt.bind(conn);
+    conn.prompt=async(input,signal)=>{
+      if(input.text.includes('"stage":"讨论"')){
+        const outcome=await options.host.requestPermission({toolId:'write-review',title:'写入评审结论',reason:'验收子岗位权限',
+          detail:file,cwd:options.cwd,operation:{tool:'edit',command:null,paths:[file],complete:true,deletion:false},
+          options:[{id:'allow',kind:'allow_once',label:'允许一次'},{id:'reject',kind:'reject_once',label:'拒绝'}]},signal);
+        if(outcome.outcome==='selected'&&outcome.optionId==='allow')writeFileSync(join(options.cwd,file),'验收意见');
+      }
+      return prompt(input,signal);
+    };return conn;
+  });
+  await start({mode:'mention',targetId:ids[1]});const first=await finish();
+  expect(first.state,first.note).toBe('done');
+  const child=first.children[0]!.taskId;
+  expect(s.events.read({taskId:child,after:0,limit:300}).some(e=>e.type==='session.notice'&&e.data.text.includes('已拒绝操作'))).toBe(true);
+  expect(existsSync(join(s.tasks.get(child).workspace!.path!,file))).toBe(false);
+  const created=await api('POST','/rooms',{projectId:project,title:'待批取消',roleIds:ids.slice(1),leadId:ids[1]});root=created.json.taskId;
+  await start({mode:'mention',targetId:ids[2]});
+  await vi.waitFor(()=>expect(s.db.get("SELECT id FROM approvals WHERE status='pending'")).toBeTruthy(),{timeout:15000});
+  await s.tasks.cancel(root);
+  expect(s.db.get("SELECT id FROM approvals WHERE status='pending'")).toBeUndefined();
+  const ended=await finish();expect(ended.state).toBe('cancelled');expect(ended.children[0]?.status).toBe('paused');
+  expect(existsSync(join(s.tasks.get(ended.children[0]!.taskId).workspace!.path!,file))).toBe(false);
+},45000);
 it('父任务停止会中断所有并行活动子任务，收尾期间不会启动汇总',async()=>{
   const s=gw.gw.services,adapter=s.agents.get('fake')!,spawn=adapter.spawn.bind(adapter);
   let active=0,cancelled=0;
+  const cleanup=testGate();
   vi.spyOn(adapter,'spawn').mockImplementation(async options=>{
     const conn=await spawn(options),prompt=conn.prompt.bind(conn);
     conn.prompt=async(input,signal)=>{
       if(!input.text.includes('"stage":"讨论"')) return prompt(input,signal);
       active++;
       await new Promise<void>(resolve=>{if(signal.aborted) resolve();else signal.addEventListener('abort',()=>resolve(),{once:true});});
-      cancelled++;return {stopReason:'cancelled'};
+      cancelled++;await cleanup.wait;return {stopReason:'cancelled'};
     };return conn;
   });
   await start({split:true});
   await vi.waitFor(()=>expect(active).toBeGreaterThan(0),{timeout:15000});
   expect((await api('POST','/tasks/'+root+'/room',{text:'并发请求',mode:'lead'})).status).toBe(409);
-  await s.tasks.cancel(root);await s.tasks.idle();
+  let acknowledged=false;
+  const stop=api('POST','/tasks/'+root+'/room/stop').then(res=>{acknowledged=true;return res;});
+  try {
+    await vi.waitFor(()=>expect(cancelled).toBeGreaterThan(0));
+    expect(acknowledged).toBe(false);
+    expect((await room()).rounds[0]!.state).toBe('running');
+  } finally {cleanup.open();await stop;}
+  expect((await stop).status).toBe(200);expect(s.tasks.roomLifecycle!.busy(root)).toBe(false);
   await vi.waitFor(async()=>{const r=(await room()).rounds[0]!;expect(r.state).toBe('cancelled');expect(r.children.every(c=>!['queued','running','waiting'].includes(c.status))).toBe(true);});
   expect(cancelled).toBe(active);expect((await room()).rounds[0]!.posts.some(p=>p.kind==='summary')).toBe(false);
+},30000);
+it('取消根任务时，正在运行的孙岗位和等待它的父岗位一起收尾',async()=>{
+  const s=gw.gw.services,adapter=s.agents.get('fake')!,spawn=adapter.spawn.bind(adapter),started=testGate();
+  vi.spyOn(adapter,'spawn').mockImplementation(async options=>{
+    const conn=await spawn(options),prompt=conn.prompt.bind(conn);
+    conn.prompt=async(input,signal)=>{
+      const match=input.text.match(/^协作输入 (.+)$/m);if(!match)return prompt(input,signal);
+      const {roleId}=JSON.parse(match[1]!);
+      if(roleId===ids[2]){
+        started.open();
+        await new Promise<void>(resolve=>{if(signal.aborted)resolve();else signal.addEventListener('abort',()=>resolve(),{once:true});});
+        return {stopReason:'cancelled'};
+      }
+      const next=roleId===ids[0]?ids[1]:ids[2];
+      options.host.update({kind:'message',messageId:'拆单',text:JSON.stringify({summary:'拆给'+next,delegates:[{roleId:next,prompt:'评估'+next}]})});
+      options.host.update({kind:'message_done',messageId:'拆单'});return {stopReason:'end_turn'};
+    };return conn;
+  });
+  await start({split:true});await started.wait;
+  const active=(await room()).rounds[0]!;
+  expect(active.children).toHaveLength(2);expect(active.children[1]?.parentId).toBe(active.children[0]?.taskId);
+  expect(active.children.map(c=>c.status)).toEqual(['waiting','running']);
+  await s.tasks.cancel(root);
+  const r=(await room()).rounds[0]!;
+  expect(r.state).toBe('cancelled');expect(r.children.map(c=>c.status)).toEqual(['paused','paused']);
+  expect(r.posts.some(p=>p.kind==='summary')).toBe(false);
 },30000);
 it('离线模型按子岗位配置请求一次，文件摘要回传；侧聊复用辅助额度且没有工具和主线写入',async()=>{
   const s=gw.gw.services,requests:Record<string,unknown>[]=[];
@@ -119,10 +247,15 @@ it('离线模型按子岗位配置请求一次，文件摘要回传；侧聊复�
     s.tasks.handoffs!.settings({confirmBeforeSend:true,summaryModel:selection,summaryBudget:{maxRequests:1,money:null}});
     writeFileSync(join(child.workspace!.path!,'跳跃.txt'),'差异专用文本');
     await s.workspaces.snapshot(child.id,'离线文件引用');
+    const marker='fixture-sensitive-value-in-review';
+    await s.secrets.save(marker);
+    s.events.append({taskId:child.id,sessionId:null,type:'message.user',data:{messageId:'截断检查',text:'a'.repeat(3990)+marker+' 后续内容'}});
+    const quote='只读选区的预算标记';
     const tail=s.events.lastSeq(),url='/tasks/'+child.id+'/side-chat';
-    const answer=await api('POST',url,{question:'文件改了什么？',file:'跳跃.txt'});
+    const answer=await api('POST',url,{question:'文件改了什么？',quote,file:'跳跃.txt'});
     expect(answer.status,answer.text).toBe(201);expect(requests).toHaveLength(2);
-    expect(requests[1]).not.toHaveProperty('tools');expect(JSON.stringify(requests[1])).toContain('差异专用文本');
+    expect(JSON.stringify(requests[1])).not.toContain('fixture-se');expect(JSON.stringify(requests[1])).toContain('***');
+    expect(requests[1]).not.toHaveProperty('tools');expect(JSON.stringify(requests[1])).toContain('差异专用文本');expect(JSON.stringify(requests[1])).toContain(quote);
     expect((await api('POST',url,{question:'超过侧聊请求上限'})).status).toBe(409);
     expect(requests).toHaveLength(2);expect(s.events.lastSeq()).toBe(tail);
   } finally {server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));}

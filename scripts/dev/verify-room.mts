@@ -8,6 +8,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {CreateTaskBody,RoleInput} from '../../packages/protocol/src/index';
 import {saveRole} from '../../packages/gateway/src/roles';
 import {MemorySecretStore} from '../../packages/gateway/src/secrets';
+import {testGate} from '../../packages/gateway/test/helpers';
 import {startLanGateway} from '../../packages/gateway/test/fixtures/lan-gateway';
 
 const root=mkdtempSync(path.join(tmpdir(),'aic-room-browser-'));
@@ -39,9 +40,11 @@ try {
   await new Promise<void>((resolve,reject)=>{ws.onopen=()=>resolve();ws.onerror=()=>reject(Error('浏览器连接失败'));});
   let seq=0;const pending=new Map<number,{resolve:(v:any)=>void;reject:(e:Error)=>void}>();
   const errors:string[]=[];
+  let onRequestPaused:((request:{requestId:string;request:{method:string}})=>void)|undefined;
   ws.onmessage=event=>{
     const msg=JSON.parse(String(event.data)),p=pending.get(msg.id);
     if(p){pending.delete(msg.id);if(msg.error)p.reject(Error(msg.error.message));else p.resolve(msg.result);}
+    if(msg.method==='Fetch.requestPaused')onRequestPaused?.(msg.params);
     if(msg.method==='Runtime.exceptionThrown')errors.push(msg.params.exceptionDetails.text);
   };
   const send=(method:string,params:object={})=>new Promise<any>((resolve,reject)=>{pending.set(++seq,{resolve,reject});ws.send(JSON.stringify({method,params,id:seq}));});
@@ -90,7 +93,26 @@ try {
   assert.equal(new Set([s.tasks.get(id),...children].map(t=>t.workspace?.path)).size,3);
   const count=(id:string)=>s.db.get<{n:number}>('SELECT COUNT(*) AS n FROM events WHERE task_id=?',id)!.n;
   await type(element('#prompt'),'保留已有草稿');await delay(1100);
-  const before=count(id);await press('侧聊');await type(element('#side-question'),'独立验收问题');await press('发送侧聊问题');
+  const before=count(id);
+  // 控制离线回复的到达时间，覆盖发送后立即关掉并重开抽屉的操作。
+  const adapter=s.agents.get('fake')!,spawnFake=adapter.spawn.bind(adapter);
+  let asked=false;
+  const answer=testGate();
+  adapter.spawn=async options=>{
+    const conn=await spawnFake(options),prompt=conn.prompt.bind(conn);
+    conn.prompt=async(input,signal)=>{
+      if(input.text.startsWith('侧聊演示 ')){asked=true;await answer.wait;}
+      return prompt(input,signal);
+    };return conn;
+  };
+  try {
+    await press('侧聊');await type(element('#side-question'),'独立验收问题');await press('发送侧聊问题');
+    await until(()=>asked,'侧聊问题抵达离线 Agent');await press('关闭');await press('侧聊');
+    assert.equal(await evaluate(element('#side-question')+'.value'),'独立验收问题');
+    assert.equal(await evaluate(view+'.querySelector("button.primary").disabled'),true);
+    assert.equal(count(id),before);
+    await check("getComputedStyle(document.querySelector('dialog.side-chat')).opacity==='1'");await shot('review-side-pending');
+  } finally {answer.open();adapter.spawn=spawnFake;}
   await check('!!('+button('采纳到主任务草稿')+')');await shot('side-chat');await press('关闭');assert.equal(count(id),before);
   await send('Page.reload',{ignoreCache:true});await press('侧聊');await press('采纳到主任务草稿');
   await check("document.querySelector('#prompt')?.value.startsWith('保留已有草稿\\n\\n关于')");
@@ -99,12 +121,15 @@ try {
   const roomHash=await evaluate('location.hash');
   const mode=element('.room-options select');
   const setSelect=async(selector:string,value:string)=>{await evaluate(`(()=>{const el=${selector};el.value=${JSON.stringify(value)};el.dispatchEvent(new Event('change',{bubbles:true}));})()`);};
-  async function nextRound(topic:string) {
+  async function submitRound(topic:string) {
     await click(element('#prompt'));
     await send('Input.dispatchKeyEvent',{type:'keyDown',key:'a',code:'KeyA',modifiers:2,windowsVirtualKeyCode:65});
     await send('Input.dispatchKeyEvent',{type:'keyUp',key:'a',code:'KeyA',modifiers:2,windowsVirtualKeyCode:65});
     await send('Input.insertText',{text:topic});await press('发送');
-    await check("Array.from(document.querySelectorAll('.room-round')).some(r=>r.querySelector('h3')?.textContent==="+JSON.stringify(topic)+"&&r.innerText.includes('已完成'))");
+  }
+  async function nextRound(topic:string,state='已完成') {
+    await submitRound(topic);
+    await check("Array.from(document.querySelectorAll('.room-round')).some(r=>r.querySelector('h3')?.textContent==="+JSON.stringify(topic)+"&&r.innerText.includes("+JSON.stringify(state)+"))");
     return s.db.get<{posts:string}>('SELECT posts FROM room_rounds WHERE room_id=? ORDER BY rowid DESC LIMIT 1',id)!.posts;
   }
   const members=JSON.parse(s.db.get<{members:string}>('SELECT members FROM rooms WHERE task_id=?',id)!.members) as {id:string}[];
@@ -114,6 +139,70 @@ try {
   await setSelect(mode,'review');
   assert.deepEqual(JSON.parse(await nextRound('请所有岗位分别给出意见')).map((p:{roleId:string})=>p.roleId),[...members.map(m=>m.id),members[0]!.id]);
 
+  // 用可控离线回复在同一网页确认请示浮出、停止后的子任务状态及下一轮可用性。
+  let workingChild=false;
+  adapter.spawn=async options=>{
+    const conn=await spawnFake(options),prompt=conn.prompt.bind(conn);
+    conn.prompt=async(input,signal)=>{
+      const data=input.text.match(/^协作输入 (.+)$/m);
+      if(data){
+        const {topic,stage}=JSON.parse(data[1]!);
+        if(stage==='讨论'&&topic==='需要制作人确认预算'){
+          options.host.update({kind:'message',messageId:'question',text:JSON.stringify({question:'本轮预算选哪一档？'})});
+          options.host.update({kind:'message_done',messageId:'question'});
+          return {stopReason:'end_turn'};
+        }
+        if(stage==='讨论'&&topic.includes('浏览器停止父任务')){
+          workingChild=true;
+          await new Promise<void>(resolve=>{if(signal.aborted)resolve();else signal.addEventListener('abort',()=>resolve(),{once:true});});
+          return {stopReason:'cancelled'};
+        }
+      }
+      return prompt(input,signal);
+    };return conn;
+  };
+  try {
+    await setSelect(mode,'mention');
+    await setSelect("document.querySelectorAll('.room-options select')[1]",members[1]!.id);
+    await nextRound('需要制作人确认预算','待制作人处理');
+    await check("Array.from(document.querySelectorAll('.room-round section')).some(el=>el.innerText.includes('请示制作人')&&el.innerText.includes('本轮预算选哪一档'))");
+    await evaluate("Array.from(document.querySelectorAll('.room-round')).at(-1).scrollIntoView({block:'center'})");
+    await check("Array.from(document.querySelectorAll('.room-round')).at(-1).querySelector('details summary').textContent.includes('0/1')");
+    await shot('review-question');
+    await setSelect(mode,'lead');
+    const splitControl=element('.room-options input');
+    if(!await evaluate(splitControl+'.checked'))await click(splitControl);
+    await submitRound('浏览器停止父任务');
+    await until(()=>workingChild,'子岗位进入活动状态');await press('停止讨论');
+    await check("Array.from(document.querySelectorAll('.room-round')).at(-1)?.innerText.includes('已停止')");
+    const stopped=s.db.get<{id:string;posts:string}>("SELECT id,posts FROM room_rounds WHERE room_id=? AND state='cancelled' ORDER BY rowid DESC LIMIT 1",id)!;
+    assert(s.db.all<{status:string}>('SELECT t.status FROM tasks t JOIN task_links l ON l.task_id=t.id WHERE l.round_id=?',stopped.id).every(c=>c.status==='paused'));
+    assert(!JSON.parse(stopped.posts).some((p:{kind:string})=>p.kind==='summary'));
+    await click(splitControl);
+    assert.deepEqual(JSON.parse(await nextRound('仅主理人回复')).map((p:{roleId:string})=>p.roleId),[members[0]!.id]);
+  } finally {adapter.spawn=spawnFake;}
+
+  // 在主线发送已发起、尚未确认的窗口点采纳，草稿和侧聊回答都应保留。
+  let pausedRequest='';
+  onRequestPaused=event=>{
+    if(event.request.method==='POST')pausedRequest=event.requestId;
+    else void send('Fetch.continueRequest',{requestId:event.requestId});
+  };
+  await send('Fetch.enable',{patterns:[{urlPattern:'*/api/v1/tasks/'+id+'/room',requestStage:'Request'}]});
+  try {
+    await submitRound('发送中核对草稿');
+    await until(()=>pausedRequest,'主线发送暂缓确认');
+    await press('侧聊');await press('采纳到主任务草稿');
+    await check(view+".querySelector('[role=alert]')?.textContent.includes('请等主输入框可编辑')");
+    assert.equal(await evaluate(element('#prompt')+'.value'),'发送中核对草稿');
+    assert.equal(await evaluate(element('#prompt')+'.disabled'),true);
+    await press('关闭');
+  } finally {
+    if(pausedRequest)await send('Fetch.continueRequest',{requestId:pausedRequest});
+    await send('Fetch.disable');onRequestPaused=undefined;
+  }
+  await check("Array.from(document.querySelectorAll('.room-round')).at(-1)?.innerText.includes('发送中核对草稿')&&Array.from(document.querySelectorAll('.room-round')).at(-1)?.innerText.includes('已完成')");
+  assert(!s.events.completedMessages(id,100,0,true).some(m=>m.text.includes('独立验收问题')));
   for(const width of [360,430]) for(const theme of ['light','dark']) {
     await size(width,830);await navigate('#/settings');
     await click('document.querySelectorAll("input[name=theme]")['+(theme==='light'?1:0)+']');

@@ -98,11 +98,13 @@ export function Composer({ task, pending, config, blocking, sendRoom, roomBlocke
   useEffect(()=>{
     const adopt=(event:Event)=>{
       const e=event as CustomEvent<{id:string;text:string}>;
-      if (e.detail.id!==task.id || !draftReady || text.length+e.detail.text.length+2>100000) return;
-      setText([text,e.detail.text].filter(Boolean).join('\n\n'));e.preventDefault();
+      if (e.detail.id!==task.id || !draftReady || sending || ta.current?.disabled) return;
+      const next=[text,e.detail.text].filter(Boolean).join('\n\n');
+      if (next.length>100000) return;
+      setText(next);e.preventDefault();
     };
     window.addEventListener('aic-adopt-side',adopt);return()=>window.removeEventListener('aic-adopt-side',adopt);
-  },[task.id,draftReady,text]);
+  },[task.id,draftReady,sending,text]);
 
   const working = busyStatuses.has(task.status);
   const finished=['merged','discarded'].includes(task.status);

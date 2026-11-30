@@ -197,3 +197,4 @@
 | [ISSUE-0189](ISSUE-0189-lan-rejection-mobile-notice.md) | 远程敏感操作被电脑拒绝或超时后手机端主文案误导且缺少当前视口提示 | fixed | bug | 2026-11-29 | 2026-11-29 |
 | [ISSUE-0190](ISSUE-0190-workspace-prep-error-classification.md) | 非 Git 项目准备工作副本遇文件系统错误时报错过于笼统且无诊断日志 | fixed | bug | 2026-11-29 | 2026-11-29 |
 | [ISSUE-0191](ISSUE-0191-role-memory-and-team-review.md) | 岗位并发派发、会话记忆恢复、技能采纳回滚与团队模板重复确认 | fixed | bug | 2026-11-30 | 2026-11-30 |
+| [ISSUE-0192](ISSUE-0192-room-review-and-side-chat.md) | 讨论室固定会审误熔断、委派收尾与侧聊重开状态 | fixed | bug | 2026-11-30 | 2026-11-30 |

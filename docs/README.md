@@ -27,6 +27,7 @@
 | [research/hermes-agent.md](research/hermes-agent.md) | 2026-11-29 | NousResearch/hermes-agent 只读调研与双轨集成规划：有界双层记忆与冻结快照、跨会话 SQLite FTS5 回查、双触发受控技能自进化闭环及可选 `hermes acp` 适配器边界 |
 | [research/reme.md](research/reme.md) | 2026-11-29 | AgentScope ReMe（Remember Me, Refine Me）只读调研与融合规划：`[[双链]]` 1 跳联想与可读镜像、四分类记忆（含踩坑与工具备忘）、压缩/交接前记忆抢救、效用瘦身及 2.7 每日复盘模板 |
 | [research/orca.md](research/orca.md) | 2026-12-01 | stablyai/orca（固定提交 `95a979a34d0d65be4a8237f9f090f337cf2bf886`，MIT）第一批与二轮（`0a79abaa`）源码对照、增量和排期：Diff 行级评审回传、多工作树看板增强、「待你决定」提醒聚合及后续批次排期 |
+| [research/t3code.md](research/t3code.md) | 2026-12-01 | T3 Code 与 Orca 对照：按轮审阅、CSV/TSV 配表、长会话恢复、触发回执、构建简报和预览证据归属；对应第二阶段 §9.3 |
 
 ## 计划
 

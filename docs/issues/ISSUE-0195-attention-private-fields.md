@@ -31,3 +31,4 @@
 ## 时间线
 
 - 2026-12-01 在全仓审查中登记，使用离线夹具与源码核对触发条件，并完成修正。
+- 2026-12-01 修复并关闭，提交 [`325b756`](https://github.com/NihilisticLotus/AI-Intelligent-Workbench/commit/325b756e7255b354660aa57390f4c9bbd1700117)。

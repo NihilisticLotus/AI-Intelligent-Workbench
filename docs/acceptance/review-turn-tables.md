@@ -41,3 +41,7 @@ Windows，Microsoft Edge 158.0.4370.45。离线演示 Agent、临时 Git 项目�
 |---|---|---|
 | [ISSUE-0202 · 收尾时停止](../issues/ISSUE-0202-stop-during-turn-finalization.md) | 仓外测试副本撤回最后一次取消检查，同一个测试期望 `paused`、实际 `review`。 | 闸门释放后任务已暂停，上一轮的消息 ID 和摘要保持一致。 |
 | [ISSUE-0203 · 附件测试随机端口](../issues/ISSUE-0203-attachment-test-ephemeral-port.md) | 在回环端口 10080 用 Fetch 上传，客户端报告 `bad port`。 | 同一临时任务、地址和附件字节经原生 HTTP 测试客户端上传得到 201；附件和迁移的 14 个用例通过。 |
+
+## 提交范围
+
+`8f4f020..76d1686`。附件测试夹具为 `21f2801`，审阅功能、竞态修复、回归与截图为 `76d1686`。

@@ -40,10 +40,11 @@ export function rawRequest(port: number, method: string, p: string, o: ReqOpts =
     if (o.token) headers.authorization = `Bearer ${o.token}`;
     if (o.cookie) headers.cookie = o.cookie;
     if (o.key) headers['x-aic-key'] = o.key;
-    let data: string | undefined;
+    let data: string | Buffer | undefined;
     if (o.body !== undefined) {
-      data = JSON.stringify(o.body);
-      headers['content-type'] ??= 'application/json';
+      const binary = Buffer.isBuffer(o.body);
+      data = binary ? o.body as Buffer : JSON.stringify(o.body);
+      headers['content-type'] ??= binary ? 'application/octet-stream' : 'application/json';
       headers['content-length'] = String(Buffer.byteLength(data));
     }
     const req = request({ host, port, method, path: p, headers }, (res) => {

@@ -207,3 +207,4 @@
 | [ISSUE-0199](ISSUE-0199-paired-room-controls.md) | 配对手机显示可更改的讨论规则 | fixed | bug | 2026-12-01 | 2026-12-01 |
 | [ISSUE-0200](ISSUE-0200-review-and-chat-bounded-reads.md) | 多文件评审和长侧聊重复读取历史 | fixed | bug | 2026-12-01 | 2026-12-01 |
 | [ISSUE-0201](ISSUE-0201-phase-two-document-baseline.md) | 计划基线和历史验收索引混淆已交付与预研 | fixed | 技术债 | 2026-12-01 | 2026-12-01 |
+| [ISSUE-0203](ISSUE-0203-attachment-test-ephemeral-port.md) | 随机端口命中 Fetch 禁用名单使附件检查偶发中止 | fixed | 测试 | 2026-12-01 | 2026-12-01 |

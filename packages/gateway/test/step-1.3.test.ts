@@ -17,7 +17,7 @@ async function setup(extra: Parameters<typeof startGw>[0] = {}) {
   return { token, task, s: t.gw.services };
 }
 async function upload(token: string, taskId: string, b: Buffer, name = '../截图.png', headers = {}) {
-  return fetch(`http://127.0.0.1:${t!.port}/api/v1/tasks/${taskId}/attachments`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'text/plain', 'x-aic-filename': encodeURIComponent(name), ...headers }, body: new Uint8Array(b) });
+  return t!.api('POST',`/tasks/${taskId}/attachments`,{token,headers:{'content-type':'text/plain','x-aic-filename':encodeURIComponent(name),...headers},body:b});
 }
 describe('附件接口和迁移 v5', () => {
   it('单个过期附件无法删除时继续清理其余附件，障碍解除后可重试', async () => {
@@ -48,20 +48,20 @@ describe('附件接口和迁移 v5', () => {
     const db2 = openDb(file); expect(db2.all('SELECT * FROM model_failures')).toEqual([]);expect(db2.all('PRAGMA table_info(task_drafts)').some((c)=>c.name==='attachments_json')).toBe(true);expect(db2.get('SELECT text,attachments_json FROM task_drafts WHERE task_id = ?',task.id)).toEqual({text:'历史草稿',attachments_json:null}); db2.close();
   });
   it('上传按头判断、清洗名字；下载带鉴权和安全响应头', async () => {
-    const { token, task } = await setup(); const r = await upload(token, task.id, png()); expect(r.status).toBe(201); const a = await r.json();
+    const { token, task } = await setup(); const r = await upload(token, task.id, png()); expect(r.status).toBe(201); const a = r.json;
     expect(a).toMatchObject({ name: '.._截图.png', mime: 'image/png', kind: 'image', width: 12, height: 34 });
     const get = await t!.api('GET', `/tasks/${task.id}/attachments/${a.id}`, { token }); expect(get.status).toBe(200); expect(get.headers['content-type']).toBe('image/png'); expect(get.headers['x-content-type-options']).toBe('nosniff');
     expect((await t!.api('GET', `/tasks/${task.id}/attachments/${a.id}`)).status).toBe(401);
     expect((await upload(token, task.id, png(), 'x', { origin: 'https://evil.example' })).status).toBe(403);
     expect((await t!.api('POST', `/tasks/${task.id}/attachments`, {token,headers:{host:'evil.example'}})).status).toBe(403);
-    const svg = await (await upload(token, task.id, Buffer.from('<svg onload="x"/>'), 'x.svg')).json(); expect(svg.kind).toBe('file');
+    const svg = (await upload(token, task.id, Buffer.from('<svg onload="x"/>'), 'x.svg')).json; expect(svg.kind).toBe('file');
     const download = await t!.api('GET', `/tasks/${task.id}/attachments/${svg.id}`, { token }); expect(download.headers['content-disposition']).toContain('attachment;'); expect(download.headers['content-type']).toContain('text/plain');
   });
   it('拒绝可执行文件、20 MB、图片 5 MB、50 个和 200 MB 上限', async () => {
     const { token, task, s } = await setup();
     expect((await upload(token, task.id, Buffer.from('MZ123'))).status).toBe(415);
     expect(() => sniffAttachment(Buffer.from([127,69,76,70]))).toThrow('可执行');
-    expect((await t!.api('POST', `/tasks/${task.id}/attachments`, {token,headers:{'content-length':String(20*1024*1024+1)}})).status).toBe(413);
+    expect((await t!.api('POST', `/tasks/${task.id}/attachments`, {token,headers:{'content-length':String(20*1024*1024+1),connection:'close'}})).status).toBe(413);
     const big = Buffer.alloc(5*1024*1024+1); png().copy(big); expect((await upload(token, task.id, big)).status).toBe(413);
     const a = s.attachments.upload(task.id, 'x', Buffer.from('abc'));
     s.db.run('UPDATE attachments SET size = ? WHERE id = ?', 200*1024*1024, a.id);

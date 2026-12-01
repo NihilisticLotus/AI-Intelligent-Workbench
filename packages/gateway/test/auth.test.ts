@@ -12,6 +12,16 @@ beforeEach(async () => { t = await startGw(); });
 afterEach(async () => { await t.stop(); });
 
 describe('鉴权', () => {
+  it('最近完成轮与配表预览均验证设备和网页来源', async () => {
+    const token = await t.pair();
+    for (const endpoint of ['latest-turn', 'table?path=balance.csv']) {
+      const route = '/tasks/missing/changes/' + endpoint;
+      expect((await t.api('GET', route)).status).toBe(401);
+      expect((await t.api('GET', route, { token, headers: { origin: 'https://unpaired.invalid' } })).status).toBe(403);
+      expect((await t.api('GET', route, { token, headers: { host: 'unpaired.invalid' } })).status).toBe(403);
+      expect((await t.api('GET', route, { token })).json.code).toBe(ErrorCode.NotFound);
+    }
+  });
   it('没有令牌返回 401 和协议里的 ApiError', async () => {
     const r = await t.api('GET', '/hello');
     expect(r.status).toBe(401);

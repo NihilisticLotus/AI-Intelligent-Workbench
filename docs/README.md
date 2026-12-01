@@ -6,8 +6,8 @@
 
 | 文档 | 说明 |
 |---|---|
-| [design/design.md](design/design.md) | 架构设计 v0.4.79：讨论室委派、权限继承与侧聊隔离；岗位、冻结记忆、受控技能提炼与团队模板；1.7 手机真机闭环及远程拒绝文案/副本报错分类修复；第二阶段 2.4 能力中心（下）技能库；2.3 / 2.3-R MCP 工具管家；2.2 监控告警与花费上限阀门；2.1 网络安全基线与防注入围栏 |
-| [design/ui-design.md](design/ui-design.md) | 界面设计 v0.3.60：讨论室、子岗位请示与侧聊草稿；岗位抽屉、记忆面板、技能草稿审核与团队预览；项目设置与工作区远程拒绝就近红框与浮窗提示；能力中心 MCP 与技能包双标签及任务右侧连接开关；2.2 监控页；2.1 安全防护状态卡片 |
+| [design/design.md](design/design.md) | 架构设计 v0.4.80：按轮保存改动摘要与受限配表读取；讨论室委派、权限继承与侧聊隔离；岗位、冻结记忆、受控技能提炼与团队模板；1.7 手机真机闭环及远程拒绝文案/副本报错分类修复；第二阶段 2.4 能力中心（下）技能库；2.3 / 2.3-R MCP 工具管家；2.2 监控告警与花费上限阀门；2.1 网络安全基线与防注入围栏 |
+| [design/ui-design.md](design/ui-design.md) | 界面设计 v0.3.61：最近完成轮、累计改动与配表预览；讨论室、子岗位请示与侧聊草稿；岗位抽屉、记忆面板、技能草稿审核与团队预览；项目设置与工作区远程拒绝就近红框与浮窗提示；能力中心 MCP 与技能包双标签及任务右侧连接开关；2.2 监控页；2.1 安全防护状态卡片 |
 | [prototype/index.html](prototype/index.html) | 可点击原型（双击打开）：工作台、看板、Agent、资产、生成、自动化、监控、能力 |
 
 ## 调研
@@ -41,6 +41,7 @@
 | 目录 | 说明 |
 |---|---|
 | [acceptance/](acceptance/) | 每一步的验收记录 |
+| [acceptance/review-turn-tables.md](acceptance/review-turn-tables.md) | 最近完成轮、累计改动和配表只读预览的桌面及配对窄屏验收 |
 | [acceptance/workbench-review-2026-12-01.md](acceptance/workbench-review-2026-12-01.md) | 全工作台复审、问题单、冻结源码门禁与配对窄屏 Edge 证据 |
 | [acceptance/step-2.6.md](acceptance/step-2.6.md) | 三种发言规则、权限继承、父任务取消、侧聊隔离及独立复审的离线浏览器证据 |
 | [acceptance/orca-batch-1.md](acceptance/orca-batch-1.md) | Orca 第一批合入验收：讨论室直达子任务 Diff 行级意见回传、文件再变更过时告警、并行看板岗位标识与「待你决定」聚合 |

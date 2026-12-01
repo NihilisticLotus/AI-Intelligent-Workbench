@@ -252,6 +252,7 @@ async function startGateway(opts: GatewayOptions, dataDir: string, lock: Instanc
   });
   agentSvc.attach(profiles);
   const tasks = new TaskService(db, events, agents, {
+    turnPathSecrets: content => secrets.forRedaction(content),
     ...(opts.approvalTimeoutMs !== undefined ? { approvalTimeoutMs: opts.approvalTimeoutMs } : {}),
     ...(opts.idleTimeoutMs !== undefined ? { idleTimeoutMs: opts.idleTimeoutMs } : {}),
     ...(opts.noResponseNoticeMs !== undefined ? { noResponseNoticeMs: opts.noResponseNoticeMs } : {}),

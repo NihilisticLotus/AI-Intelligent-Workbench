@@ -153,14 +153,23 @@ try {
   await check("document.querySelectorAll('.room-options select').length===2");
   await evaluate(`(()=>{const sel=document.querySelectorAll('.room-options select')[1];sel.value=${JSON.stringify(numRole.id)};sel.dispatchEvent(new Event('change',{bubbles:true}));})()`);
   await type(element('#prompt'), '请调整跳跃初速度并给出改动');
-  await press('发送');
-  await check("document.querySelector('.room-round')?.innerText.includes('已完成')");
+  // 演示适配器本身不写文件。夹具在真实回合内同步落盘，比较范围由 Gateway 采集。
+  const offFirstEdit = s.events.bus.on(event => {
+    if (event.type !== 'message.done' || !event.taskId) return;
+    const task = s.tasks.get(event.taskId);
+    if (task.roleId === numRole.id && task.workspace?.path) {
+      writeFileSync(path.join(task.workspace.path, 'jump.txt'), 'gravity = 9.8\njumpSpeed = 12\n');
+    }
+  });
+  try {
+    await press('发送');
+    await check("document.querySelector('.room-round')?.innerText.includes('已完成')");
+  } finally { offFirstEdit(); }
 
   // 在子任务独立 Git worktree 中制造真实文件改动
   const childId = s.db.get<{ task_id: string }>('SELECT task_id FROM task_links LIMIT 1')!.task_id;
   const childWorktree = s.tasks.get(childId).workspace!.path!;
-  writeFileSync(path.join(childWorktree, 'jump.txt'), 'gravity = 9.8\njumpSpeed = 12\n');
-  await s.tasks.refreshChanges(childId);
+  assert.match(readFileSync(path.join(childWorktree, 'jump.txt'), 'utf8'), /jumpSpeed = 12/);
 
   // 2. 从讨论室「子任务进度」直接点击「查看改动」进入子任务 Diff 面板
   await click(element('.room-round summary'));
@@ -171,6 +180,10 @@ try {
   // 3. 在改动行（新行 2）添加行级意见并保存
   await click("document.querySelector('tr.diff-add .diff-add-btn')");
   await type(element('#diff-comment-input'), '起跳初速度偏低，改成 15 再测手感');
+  await press('最近完成轮');
+  await check("document.querySelector('ul[aria-label=\"最近完成轮的改动文件\"]')?.innerText.includes('jump.txt')");
+  await press('任务累计');
+  await check("document.querySelector('#diff-comment-input')?.value.includes('起跳初速度偏低')");
   // 不主动发刷新事件，模拟用户仍看着旧差异时，副本已被另一个编辑器改写。
   writeFileSync(path.join(childWorktree, 'jump.txt'), 'gravity = 9.8\njumpSpeed = 13\n');
   await press('保存意见');
@@ -187,7 +200,13 @@ try {
 
   // 4. 一键「交回「数值设计」修订」，并在子任务审批后完成修订回合
   let approvedCount = 0;
+  const tableName = '音效参数.csv';
+  const extraHeaders = Array.from({ length: 35 }, (_, i) => '备用参数' + (i + 1));
+  const tableData = '\uFEFF参数,音量,说明,计算式,' + extraHeaders.join(',') + '\r\n跳跃,0.75,"起跳,落地\n同一条说明",=1+2\r\n';
   const offApprove = s.events.bus.on((ev) => {
+    if (ev.type === 'tool.start' && ev.taskId === childId && ev.data.kind === 'edit') {
+      writeFileSync(path.join(childWorktree, tableName), tableData);
+    }
     if (ev.type === 'approval.requested' && ev.taskId === childId && ev.data.approval.status === 'pending') {
       const allow = ev.data.approval.options.find((o) => o.kind === 'allow_once');
       if (allow) {
@@ -206,6 +225,29 @@ try {
   }
   const userMsgs = s.events.read({ taskId: childId, after: 0, limit: 300 }).filter((e) => e.type === 'message.user');
   assert.ok(userMsgs.some((e) => e.type === 'message.user' && e.data.text.includes('起跳初速度偏低，改成 15 再测手感')), '反馈应精准送达原子任务');
+
+  // 同一子任务连续两轮；最新轮范围与累计清单分开，配表和行批注各有入口。
+  const latestFiles = element('ul[aria-label="最近完成轮的改动文件"]');
+  const currentFiles = element('ul[aria-label="改动文件"]');
+  const table = element('.workspace-table');
+  const chooseFile = (name: string) => click(`Array.from(${currentFiles}.querySelectorAll('button')).find(el=>el.textContent.includes(${JSON.stringify(name)}))`);
+  await press('最近完成轮');
+  await check(latestFiles + '?.innerText.includes(' + JSON.stringify(tableName) + ')');
+  assert.equal(await evaluate(latestFiles + ".innerText.includes('jump.txt')"), false);
+  await shot('recent-turn-summary');
+  await press('任务累计');
+  await check(currentFiles + "?.innerText.includes('jump.txt')");
+  await chooseFile(tableName);
+  await press('配表预览');
+  await check(table + "?.innerText.includes('0.75')");
+  assert.equal(await evaluate(`Array.from(${table}.querySelectorAll('td')).some(cell=>cell.textContent==='起跳,落地\\n同一条说明')`), true);
+  assert.equal(await evaluate(`Array.from(${table}.querySelectorAll('td')).some(cell=>cell.textContent==='=1+2')`), true);
+  await check("document.querySelector('.changes-panel')?.innerText.includes('预览已截断')");
+  await shot('table-preview-desktop');
+  await press('文本差异');
+  await check("document.querySelector('.diff-table')?.innerText.includes('0.75')");
+  await chooseFile('jump.txt');
+  await check("document.querySelector('.diff-table')?.innerText.includes('jumpSpeed = 13')");
 
   // 5. 边界验收：再写一条草稿意见，随后文件再次变化 -> 刷新 Diff 看到明确「文件已变更，原行位置可能已偏移」提示与默认拦截
   await click(`document.querySelector('button[aria-label="在第 1 行添加意见"]')`);
@@ -288,6 +330,21 @@ try {
     await check("document.querySelector('.room-options')?.innerText.includes('请在电脑上设置')");
     assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth + 1'), true);
     await shot('paired-lan-room');
+    await evaluate('location.hash=' + JSON.stringify('#/t/' + childId));
+    await check("document.querySelector('#prompt')");
+    if (!await evaluate("!!document.querySelector('.side')")) await press('显示右侧面板');
+    await click(element('#st-diff'));
+    await press('最近完成轮');
+    await check(latestFiles + '?.innerText.includes(' + JSON.stringify(tableName) + ')');
+    await press('任务累计');
+    await chooseFile(tableName);
+    await press('配表预览');
+    await check(table + "?.innerText.includes('0.75')");
+    const scroll = element('[role="region"][aria-label="配表内容"]');
+    assert.equal(await evaluate(`(()=>{const el=${scroll};el.scrollLeft=120;return el.scrollLeft>0})()`), true, '超宽配表应允许表内横滚');
+    assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth + 1'), true);
+    await evaluate(scroll + '.scrollLeft=0');
+    await shot('table-preview-lan-390');
   } finally {
     await computer.close();
   }

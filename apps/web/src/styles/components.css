@@ -269,6 +269,18 @@
 
 /* 改动面板：复用主题中的增删颜色，长路径与代码只在局部滚动。 */
 .changes-panel { display: flex; flex-direction: column; min-height: 100%; min-width: 0; }
+.review-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 8px 16px; border-bottom: 1px solid var(--line); }
+.turn-files > li { display: flex; align-items: center; gap: 9px; padding: 8px 16px; }
+.change-detail { min-width: 0; }
+.workspace-table-scroll { max-width: 100%; max-height: 60vh; overflow: auto; overscroll-behavior-inline: contain; }
+.workspace-table { width: max-content; min-width: 100%; border-spacing: 0; font-size: var(--fs-13); font-variant-numeric: tabular-nums; }
+.workspace-table th, .workspace-table td { padding: 6px 10px; border-bottom: 1px solid var(--line); border-right: 1px solid var(--line); text-align: start; vertical-align: top; }
+.workspace-table thead th { position: sticky; top: 0; background: var(--bg-2); color: var(--fg-2); white-space: nowrap; }
+.workspace-table tbody th { color: var(--fg-2); background: var(--bg-2); font-weight: normal; text-align: end; }
+.workspace-table td { max-width: 28ch; white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (pointer: coarse) {
+  .review-toolbar button { min-height: 44px; }
+}
 .changes-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 14px 16px; border-bottom: 1px solid var(--line); }
 .changes-heading strong { flex: 1; font-size: 12px; }
 .changes-note { padding: 8px 16px; overflow-wrap: anywhere; }

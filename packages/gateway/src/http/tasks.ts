@@ -71,6 +71,13 @@ export function taskRoutes(s: Services) {
   r.post('/tasks/:id/workspace/prepare', async (c) => { await readBody(c, PrepareWorkspaceBody); return c.json(await s.tasks.confirmWorkspace(c.req.param('id'))); });
   r.get('/tasks/:id/changes', async c => { const id = c.req.param('id'); return c.json(await s.tasks.workspaceOperation(id, manager => manager.diff(id))); });
   r.get('/tasks/:id/changes/file', async c => { const id = c.req.param('id'); return c.json(await s.tasks.workspaceOperation(id, manager => manager.fileDiff(id, c.req.query('path') ?? ''))); });
+  r.get('/tasks/:id/changes/latest-turn', c => c.json(s.tasks.latestTurnChanges(c.req.param('id'))));
+  r.get('/tasks/:id/changes/table', async c => {
+    const id = c.req.param('id');
+    return c.json(await s.tasks.workspaceOperation(id, manager => manager.tablePreview(
+      id, c.req.query('path') ?? '', s.secrets, () => s.tasks.sessionSecrets(id),
+    )));
+  });
   r.post('/tasks/:id/changes/restore', async (c) => {
     const id = c.req.param('id');
     const body = await readBody(c, RestoreWorkspaceFileBody);

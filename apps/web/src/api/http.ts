@@ -1,4 +1,4 @@
-import { WorkspaceRetention, WorkspaceOperationResult, WorkspaceChanges, WorkspaceFileDiff, type MergeWorkspaceBody } from '@aic/protocol';
+import { WorkspaceRetention, WorkspaceOperationResult, WorkspaceChanges, WorkspaceFileDiff, WorkspaceTurnChanges, WorkspaceTablePreview, type MergeWorkspaceBody } from '@aic/protocol';
 import { PermissionRuleSet, PermissionRulePreview, type PutPermissionRulesBody, type PatchProjectBody } from '@aic/protocol';
 // REST 客户端：所有请求都走 /api/v1，统一处理错误格式 ApiError。
 // 只认一个基础地址 baseUrl（默认同源 ''）；以后局域网或外网访问时只是换这个地址。
@@ -293,6 +293,8 @@ export class HttpClient {
   deleteEnvironment(id: string) { return this.request('DELETE', `/environments/${encodeURIComponent(id)}`, { parse: oneOf(OkResult) }); }
   taskUsage(id: string) { return this.request('GET', `/tasks/${encodeURIComponent(id)}/usage`, { parse: oneOf(TaskUsage) }); }
   taskChanges(id: string) { return this.request('GET', `/tasks/${encodeURIComponent(id)}/changes`, { parse: oneOf(WorkspaceChanges) }); }
+  latestTurnChanges(id: string) { return this.request('GET', `/tasks/${encodeURIComponent(id)}/changes/latest-turn`, { parse: oneOf(WorkspaceTurnChanges) }); }
+  workspaceTablePreview(id: string, path: string) { return this.request('GET', `/tasks/${encodeURIComponent(id)}/changes/table`, { query: { path }, parse: oneOf(WorkspaceTablePreview) }); }
   taskFileDiff(id: string, path: string) { return this.request('GET', `/tasks/${encodeURIComponent(id)}/changes/file`, { query: { path }, parse: oneOf(WorkspaceFileDiff) }); }
   restoreWorkspaceFile(id: string, path: string) { return this.request('POST', `/tasks/${encodeURIComponent(id)}/changes/restore`, { body: { path }, parse: oneOf(WorkspaceChanges) }); }
   mergeWorkspace(id:string,body:MergeWorkspaceBody) {return this.request('POST',`/tasks/${encodeURIComponent(id)}/merge`,{body,parse:oneOf(WorkspaceOperationResult)});}

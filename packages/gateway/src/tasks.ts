@@ -2,7 +2,7 @@
 // 所有状态变化都先经过 EventStore.append（先写库，再推送）。
 // 1.2：真实 Agent 的会话运行时（账号环境变量、恢复 H1、并发上限、空闲回收、进程崩溃）、切换模型（H0）、异常映射（phase-1.md 6.5）。
 import type { AgentKind, ApiError, Approval, PermissionLevel, Task, TaskSource, TaskStatus, AttachmentInfo, PromptAttachment } from '@aic/protocol';
-import { ErrorCode, visionOf } from '@aic/protocol';
+import { ErrorCode, visionOf, WorkspaceTurnChanges, type WorkspaceChange } from '@aic/protocol';
 import type { z } from 'zod';
 import type { CreateTaskBody, PatchTaskBody, TasksQuery, TaskActivity } from '@aic/protocol';
 import { type Role } from '@aic/protocol';
@@ -11,6 +11,7 @@ import { LongMemory } from './long-memory';
 import { TaskQueue } from './task-queue';
 import { AgentError, redact as redactText, redactExact, StreamRedactor, type SessionConfigState } from '@aic/adapters';
 import { errorLogText } from './error-log';
+import { HandoffRedactor } from './handoff/redact';
 import type { AgentAdapter, AgentConnection, AgentRegistry, AgentUpdate, PermissionOutcome, PermissionRequest, SessionHost } from './agents/registry';
 import type { AgentService } from './agents/service';
 import type { Db } from './db';
@@ -75,6 +76,26 @@ interface Runtime {
 /** touch（最近活动时间变化）推送 task.updated 的节流间隔 */
 const ACTIVITY_EMIT_MS = 1000;
 
+function turnUnavailable(messageId:string, error?:unknown): WorkspaceTurnChanges {
+  const large = error instanceof WorkspaceError && error.code === 'workspace.turn_limit' || error instanceof GitError && error.kind === 'output_limit';
+  return {status:'unavailable',messageId,reason:large
+    ? '副本文件清单或总大小超过本轮摘要上限，可查看任务累计改动。'
+    : '缺少本轮开始或结束时可核对的副本版本，可查看任务累计改动。'};
+}
+
+function boundedTurnFiles(changes:WorkspaceChange[]) {
+  const files:WorkspaceChange[] = [];
+  let bytes = 2;
+  for (const file of changes) {
+    if (files.length >= 200) break;
+    const size = Buffer.byteLength(JSON.stringify(file)) + (files.length ? 1 : 0);
+    if (bytes + size > 64 * 1024) break;
+    files.push(file);
+    bytes += size;
+  }
+  return files;
+}
+
 interface PendingApproval {
   operation?: PermissionOperation;
   approval: Approval;
@@ -85,6 +106,7 @@ interface PendingApproval {
 }
 
 export interface TaskServiceOptions {
+  turnPathSecrets?: (content:string) => Promise<string[]>;
   /** 审批超时，默认 30 分钟；超时后任务暂停，不会自动放行 */
   approvalTimeoutMs?: number;
   /** 会话空闲多久后关闭 Agent 进程（下次发消息时自动恢复），默认 30 分钟 */
@@ -126,6 +148,7 @@ class SlotBusyError extends Error {
 }
 
 export class TaskService {
+  private readonly turnPathSecrets: (content:string) => Promise<string[]>;
   readonly memory: TaskMemory;
   history?: HistoryAccess;
   handoffs?: HandoffExecution;
@@ -191,6 +214,7 @@ export class TaskService {
   private configuring = new Set<string>();
 
   constructor(private db: Db, private events: EventStore, private agents: AgentRegistry, opts: TaskServiceOptions = {}) {
+    this.turnPathSecrets = opts.turnPathSecrets ?? (async () => []);
     this.memory = new TaskMemory(db,id=>this.secretsOf.get(id) ?? []);
     events.bus.on(event => {
       if (!event.taskId || !['task.created','plan.update','tool.end','approval.resolved'].includes(event.type)) return;
@@ -276,6 +300,23 @@ export class TaskService {
   }
 
   // ---------- 查询 ----------
+
+  latestTurnChanges(id:string): WorkspaceTurnChanges {
+    this.getRow(id);
+    const row = this.db.get<{summary_json:string}>('SELECT summary_json FROM workspace_latest_turn WHERE task_id=?', id);
+    if (row) return WorkspaceTurnChanges.parse(JSON.parse(row.summary_json));
+    return {status:'unavailable',messageId:null,reason:'尚无可比较的已完成轮次。较早的任务可在下一轮完成后查看。'};
+  }
+
+  private async summarizeTurn(id:string, messageId:string, changes:WorkspaceChange[]):Promise<WorkspaceTurnChanges> {
+    // 总数覆盖本轮全部文件；持久化只留有界元数据，不保存补丁或文件内容。
+    const files = boundedTurnFiles(changes);
+    const paths = files.flatMap(file => [file.path,file.oldPath ?? '']).join('\n');
+    const redact = new HandoffRedactor([...this.sessionSecrets(id),...await this.turnPathSecrets(paths)]);
+    const safeFiles = boundedTurnFiles(files.map(file => ({...file,path:redact.text(file.path),...(file.oldPath ? {oldPath:redact.text(file.oldPath)} : {})})));
+    return {status:'ready',messageId,completedAt:now(),files:safeFiles,totalFiles:changes.length,
+      added:changes.reduce((n,f) => n+f.added,0),removed:changes.reduce((n,f) => n+f.removed,0),truncated:safeFiles.length < changes.length};
+  }
 
   getRow(id: string): TaskRow {
     const r = this.db.get<TaskRow>('SELECT * FROM tasks WHERE id = ?', id);
@@ -1102,6 +1143,8 @@ export class TaskService {
     let releaseDemo: (() => void) | undefined;
     let snapshotStarted = false;
     let snapshotFailed = false;
+    let turnComparison:Awaited<ReturnType<WorkspaceManager['beginTurnComparison']>> | undefined;
+    let captureError:unknown;
     let sent = false;
     let delivered = false;
     const finishSnapshot = async () => {
@@ -1124,6 +1167,8 @@ export class TaskService {
       if (this.getRow(taskId).workspace_kind === 'copy' && this.workspaces) {
         await this.workspaces.snapshot(taskId, '回合开始前'); this.syncWorkspace(taskId); snapshotStarted = true; void this.refreshChanges(taskId);
       }
+      if (this.workspaces && ['copy','worktree'].includes(this.getRow(taskId).workspace_kind ?? ''))
+        turnComparison = await this.workspaces.beginTurnComparison(taskId).catch(error => { captureError = error; return undefined; });
       rt = await this.ensureRuntime(taskId, abort.signal);
       const inline = !handoff && await this.workspaces?.artifactConflicts(taskId,'.aic/TASK.md');
       const promptText = inline ? (await this.taskSummaryText(taskId))+'\n## 本轮用户消息\n\n'+text : text;
@@ -1166,8 +1211,8 @@ export class TaskService {
       rt.lastActive = now();
       if (rt.redactor.active) this.flushRedactor(taskId, rt.sessionId, rt.redactor);
       if (r.usage && !abort.signal.aborted && r.stopReason !== 'cancelled' && r.stopReason !== 'error') usage = { ...r.usage, source };
-      const handoffTurnCompleted = () => r.stopReason === 'end_turn' && !abort.signal.aborted && !this.approvalTimedOut.has(taskId);
-      if(handoff && handoffTurnCompleted()) {
+      const turnCompleted = () => r.stopReason === 'end_turn' && !abort.signal.aborted && !this.approvalTimedOut.has(taskId);
+      if(handoff && turnCompleted()) {
         const correction=await this.handoffs!.restatement(taskId,rt.sessionId,handoff.record);
         let canCorrect = !!correction;
         if (correction) {
@@ -1192,12 +1237,24 @@ export class TaskService {
         this.events.append({ type: 'session.notice', taskId, sessionId: rt.sessionId, data: { level: 'warn', text: '有审批超时没有处理，没有放行；任务已暂停，可以继续发消息' } });
       }
       await finishSnapshot();
+      let summary:WorkspaceTurnChanges | undefined;
+      if (turnCompleted()) {
+        summary = turnComparison
+          ? await turnComparison.finish().then(files => this.summarizeTurn(taskId,messageId,files)).catch(error => turnUnavailable(messageId,error))
+          : turnUnavailable(messageId,captureError);
+      }
       await this.refreshChanges(taskId);
-      if (handoff && handoffTurnCompleted()) {
+      if (handoff && turnCompleted()) {
         this.acceptHandoff(taskId,rt.sessionId,handoff);
         sent=true;
       }
-      this.setStatus(taskId, r.stopReason === 'cancelled' || timedOut || (handoff && r.stopReason === 'refusal') ? 'paused' : r.stopReason === 'error' ? 'failed' : 'review');
+      this.db.tx(() => {
+        if (summary && turnCompleted()) this.db.run(
+          'INSERT INTO workspace_latest_turn(task_id,summary_json) VALUES(?,?) ON CONFLICT(task_id) DO UPDATE SET summary_json=excluded.summary_json',
+          taskId, JSON.stringify(summary),
+        );
+        this.setStatus(taskId, abort.signal.aborted || r.stopReason === 'cancelled' || timedOut || (handoff && r.stopReason === 'refusal') ? 'paused' : r.stopReason === 'error' ? 'failed' : 'review');
+      });
     } catch (e) {
       try { await finishSnapshot(); } catch (error) { e = error; }
       // 尚在项目队列时取消，没有 Agent 进入副本，也没有本轮改动需要等待。
@@ -1230,6 +1287,7 @@ export class TaskService {
         this.setStatus(taskId, 'failed');
       }
     } finally {
+      if (turnComparison) await turnComparison.close().catch(() => this.log('本轮比较的临时对象目录尚待清理。'));
       // 接收方已经动手（调用过工具），或用户在消息送达后主动停止：保留交接，不把它的改动静默留给不知情的原 Agent。
       if(handoff && !sent && rt && rt.sessionId===this.db.get<{to_session_id:string|null}>('SELECT to_session_id FROM handoffs WHERE id=?',handoff.record.id)?.to_session_id
         && (abort.signal.aborted && delivered && !noResponse || this.receiverActed(taskId,rt.sessionId))) {

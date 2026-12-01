@@ -11,10 +11,17 @@ import type { Db } from './db';
 import { Git, GitError } from './git';
 import { IndependentCommandExecutor } from './independent/commands';
 import { WorkspaceTransferReply, type WorkspaceTransferItem } from '@aic/protocol';
+import type { WorkspaceTablePreview } from '@aic/protocol';
+import type { SecretService } from './secrets';
+import { HandoffRedactor } from './handoff/redact';
+import { parseTablePreview } from './workspace-table';
 
 export const SNAPSHOT_FILE_LIMIT = 50 * 1024 * 1024;
 export const COPY_CONFIRM_LIMIT = 100 * 1024 * 1024;
 export const FILE_DIFF_LIMIT = 1024 * 1024;
+const TURN_FILE_LIMIT = 1000;
+const TURN_SIZE_LIMIT = 64 * 1024 * 1024;
+function turnLimit() { return fail('workspace.turn_limit','副本文件清单或总大小超过本轮摘要上限，可查看任务累计改动。'); }
 const IGNORED = new Set([
   '.git', 'node_modules', 'dist', '.venv', 'Library', 'Temp', 'Intermediate', 'DerivedDataCache', 'Binaries',
   '.aic-data', '.claude', '.codex', '.codebuddy', '.workbuddy', '.zcode', '.gemini', '.ssh', '.aws', '.azure',
@@ -33,6 +40,11 @@ const consoleSpec = process.platform === 'win32' ? ':(top,icase,literal).aic' : 
 const excludeConsole = process.platform === 'win32' ? ':(top,exclude,icase,literal).aic' : ':(top,exclude,literal).aic';
 function environmentPath(name: string) {
   return name.toLowerCase().split('/').some(part => part === '.env' || part.startsWith('.env.'));
+}
+function protectedTablePath(name: string) {
+  return environmentPath(name) || name.toLowerCase().split('/').some(part =>
+    part === '.aic' || (part.startsWith('.') && IGNORED.has(part)) ||
+    /^\.?(?:credentials?|secrets?|tokens?|passwords?|cookies)(?:\.|$)/.test(part));
 }
 export function isInside(root: string, target: string): boolean {
   const rel = path.relative(root, target);
@@ -347,14 +359,25 @@ export class WorkspaceManager {
   createWorktree(input: WorkspaceRequest) { return this.create(input, 'worktree'); }
   createCopy(input: WorkspaceRequest) { return this.create(input, 'copy'); }
 
-  private async currentFiles(record: WorkspaceRecord): Promise<WorkspaceFile[]> {
+  private async currentFiles(record: WorkspaceRecord, limitTurn = false): Promise<WorkspaceFile[]> {
     if (record.kind === 'copy') return enumerate(record.path, record.ignoreGlobs, true);
-    const names = (await this.git.checked(['ls-files','--cached','--others','--exclude-standard','-z'], this.options(record))).toString().split('\0').filter(Boolean);
+    const opts = {...this.options(record),...(limitTurn ? {maxOutput:256*1024} : {})};
+    const names = (await this.git.checked(['ls-files','--cached','--others','--exclude-standard','-z'],opts)).toString().split('\0').filter(Boolean);
     // 暂存区里已删除但磁盘仍存在的基线文件也要比较，不能被新 .gitignore 隐藏。
-    if (record.baseRef) names.push(...(await this.git.checked(['ls-tree','-r','--name-only','-z',record.baseRef],this.options(record))).toString().split('\0').filter(Boolean));
+    if (record.baseRef) names.push(...(await this.git.checked(['ls-tree','-r','--name-only','-z',record.baseRef],opts)).toString().split('\0').filter(Boolean));
+    const paths = [...new Set(names)].filter(file => !consolePath(file));
+    if (limitTurn) {
+      if (paths.length > TURN_FILE_LIMIT) return turnLimit();
+      // 先检查体积，再散列文件，避免大型游戏资产拖慢开始执行。
+      let bytes = 0;
+      for (const file of paths) {
+        try { bytes += (await lstat(await safePath(record.path,file))).size; }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+        if (bytes > TURN_SIZE_LIMIT) return turnLimit();
+      }
+    }
     const result: WorkspaceFile[] = [];
-    for (const file of [...new Set(names)]) {
-      if (consolePath(file)) continue;
+    for (const file of paths) {
       let cache = this.hashCaches.get(record.taskId); if (!cache) { cache = new Map(); this.hashCaches.set(record.taskId, cache); }
       try { result.push(await fileInfo(record.path, file, cache)); }
       catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
@@ -362,7 +385,7 @@ export class WorkspaceManager {
     return result;
   }
 
-  private async buildTree(record: WorkspaceRecord, files: WorkspaceFile[], objectEnv: NodeJS.ProcessEnv = {}): Promise<string> {
+  private async buildTree(record: WorkspaceRecord, files: WorkspaceFile[], objectEnv: NodeJS.ProcessEnv = {}, limitTurn = false): Promise<string> {
     const index = path.join(await this.root(), `workspace-index-${randomUUID()}`);
     const opts = { ...this.options(record), env: { ...objectEnv, GIT_INDEX_FILE: index } };
     try {
@@ -383,7 +406,7 @@ export class WorkspaceManager {
         env: { ...opts.env, GIT_LITERAL_PATHSPECS: '1' },
       });
       const tree = (await this.git.checked(['write-tree'], opts)).toString().trim();
-      const current = await this.currentFiles(record);
+      const current = await this.currentFiles(record,limitTurn);
       if (!equivalent([...files].sort((a,b)=>a.path.localeCompare(b.path)), [...current].sort((a,b)=>a.path.localeCompare(b.path)))) fail('workspace.changed', '读取改动时文件发生变化，请刷新。');
       return tree;
     } finally {
@@ -422,22 +445,57 @@ export class WorkspaceManager {
   }
 
   /** git 工作树共享原仓库的对象库，计算差异所需的新对象只临时写入工作台。 */
-  private async comparisonObjects<T>(record: WorkspaceRecord, read: (env:NodeJS.ProcessEnv)=>Promise<T>) {
-    if (record.kind!=='worktree') return read({});
+  private async openComparisonObjects(record: WorkspaceRecord, turn = false) {
+    if (record.kind!=='worktree') return {env:{}, close:async () => {}};
     const objects=(await this.git.checked(['rev-parse','--path-format=absolute','--git-path','objects'],this.options(record))).toString().trimEnd();
     if (!path.isAbsolute(objects)) return fail('workspace.path','找不到登记工作树对应的 Git 对象目录。');
     const root=await this.root();
-    const temporary=await mkdtemp(path.join(root,'comparison-'));
-    try {
-      return await read({GIT_OBJECT_DIRECTORY:temporary,GIT_ALTERNATE_OBJECT_DIRECTORIES:JSON.stringify(objects.split(path.sep).join('/'))});
-    } finally {
+    const temporary=await mkdtemp(path.join(root,turn ? 'turn-comparison-' : 'comparison-'));
+    const env = {GIT_OBJECT_DIRECTORY:temporary,GIT_ALTERNATE_OBJECT_DIRECTORIES:JSON.stringify(objects.split(path.sep).join('/'))};
+    return {env, close:async () => {
       if(path.dirname(temporary)!==root) fail('workspace.path','临时对象目录登记有误。');
-      await rm(temporary,{recursive:true,force:true});
-    }
+      await rm(temporary,{recursive:true,force:true,maxRetries:3,retryDelay:50});
+    }};
+  }
+  private async comparisonObjects<T>(record: WorkspaceRecord, read: (env:NodeJS.ProcessEnv)=>Promise<T>) {
+    const objects = await this.openComparisonObjects(record);
+    try { return await read(objects.env); }
+    finally { await objects.close(); }
+  }
+  /** 私有对象只活到本轮结束。复制副本直接使用运行入口已经创建的影子快照。 */
+  beginTurnComparison(taskId: string) {
+    return this.exclusive(taskId, async () => {
+      const record = await this.checkedRecord(taskId);
+      if (record.state !== 'ready') return fail('workspace.state','工作副本尚未就绪。');
+      const objects = await this.openComparisonObjects(record,true);
+      const capture = async (side: WorkspaceRecord) => {
+        if (side.kind === 'copy') {
+          if (!side.snapshotAfter) return fail('workspace.base','缺少本轮的副本快照。');
+          const files = side.snapshotFiles.filter(f => !consolePath(f.path));
+          if (files.length > TURN_FILE_LIMIT || files.reduce((n,f) => n+f.size,0) > TURN_SIZE_LIMIT) return turnLimit();
+          return { tree:side.snapshotAfter, files };
+        }
+        const files = await this.currentFiles(side,true);
+        return { tree:await this.buildTree(side,files,objects.env,true), files };
+      };
+      try {
+        const before = await capture(record);
+        return { close:objects.close, finish:() => this.exclusive(taskId, async () => {
+          const latest = await this.checkedRecord(taskId);
+          if (latest.state !== 'ready' || latest.kind !== record.kind || latest.baseRef !== record.baseRef)
+            return fail('workspace.changed','本轮期间工作副本登记已变更。');
+          const after = await capture(latest);
+          if ((record.kind === 'copy' || before.tree === after.tree) && equivalent(before.files, after.files)) return [];
+          return this.compareTrees(latest,before.tree,after.tree,after.files,before.files.filter(f => f.size > SNAPSHOT_FILE_LIMIT),objects.env);
+        }) };
+      } catch (error) {
+        await objects.close();
+        throw error;
+      }
+    });
   }
   private async changes(record: WorkspaceRecord, liveCopy = false, env?:NodeJS.ProcessEnv, needTree=false): Promise<{ result: WorkspaceChanges; tree: string }> {
     if (!record.baseRef) return fail('workspace.base', '工作副本没有可比较的基准。');
-    const opts = {...this.options(record),env};
     const useSnapshot = record.kind === 'copy' && !liveCopy;
     const current = useSnapshot ? record.snapshotFiles.filter(f => !consolePath(f.path)) : await this.currentFiles(record);
     // git 内容指纹让外部编辑立即失效；copy 以最新快照为准，快照完成即失效。
@@ -446,14 +504,21 @@ export class WorkspaceManager {
     if (!needTree && cached && cached.until > Date.now() && cached.fingerprint === fingerprint) return cached.value;
     if(record.kind==='worktree' && !env) return this.comparisonObjects(record, objects=>this.changes(record,liveCopy,objects));
     const tree = useSnapshot ? record.snapshotAfter! : await this.buildTree(record, current,env);
-    const baseEntries = (await this.git.checked(['ls-tree','-rlz', record.baseRef], opts)).toString().split('\0').filter(Boolean);
+    const files = await this.compareTrees(record,record.baseRef,tree,current,record.largeFiles,env);
+    const value = { tree, result: { files, revision: createHash('sha256').update(fingerprint).digest('hex'), added: files.reduce((n,f) => n+f.added,0), removed: files.reduce((n,f) => n+f.removed,0) } };
+    this.changesCache.set(record.taskId, { fingerprint, until: Date.now() + 1500, value });
+    return value;
+  }
+  private async compareTrees(record:WorkspaceRecord, from:string, tree:string, current:WorkspaceFile[], largeFiles:WorkspaceFile[], env?:NodeJS.ProcessEnv) {
+    const opts = {...this.options(record),env};
+    const baseEntries = (await this.git.checked(['ls-tree','-rlz', from], opts)).toString().split('\0').filter(Boolean);
     const baseSizes = new Map<string, number>();
     for (const entry of baseEntries) {
       const match = /^\d+ blob [a-f0-9]+\s+(\d+)\t([\s\S]*)$/.exec(entry);
       if (match) baseSizes.set(match[2]!, Number(match[1]));
     }
     const afterSizes = new Map(current.map(f => [f.path, f.size]));
-    const common = ['diff','--no-ext-diff','--no-textconv','--find-renames',record.baseRef,tree];
+    const common = ['diff','--no-ext-diff','--no-textconv','--find-renames',from,tree];
     const status = (await this.git.checked([...common, '--name-status','-z','--','.',excludeConsole],opts)).toString().split('\0');
     const stats = (await this.git.checked([...common, '--numstat','-z','--','.',excludeConsole],opts)).toString().split('\0');
     const counts = new Map<string, { added: number; removed: number; binary: boolean }>();
@@ -476,7 +541,7 @@ export class WorkspaceManager {
         tooLarge: beforeSize > FILE_DIFF_LIMIT || afterSize > FILE_DIFF_LIMIT });
     }
     // 快照不存大文件，但不能把它们的变化静默丢掉或误显示成删除。
-    const largeBase = new Map(record.largeFiles.map(f => [f.path, f]));
+    const largeBase = new Map(largeFiles.map(f => [f.path, f]));
     for (const f of current) {
       const initial = largeBase.get(f.path);
       if (f.size <= SNAPSHOT_FILE_LIMIT && !initial) continue;
@@ -489,12 +554,10 @@ export class WorkspaceManager {
       const change: WorkspaceChange = { path: f.path, status: initial || baseSizes.has(f.path) ? 'M' : 'A', added: 0, removed: 0, binary: true, tooLarge: true, beforeSize: initial?.size ?? baseSizes.get(f.path) ?? 0, afterSize: f.size };
       if (at >= 0) files[at] = change; else files.push(change);
     }
-    for (const initial of record.largeFiles) if (!consolePath(initial.path) && !afterSizes.has(initial.path) && !files.some(f => f.path === initial.path)) {
+    for (const initial of largeFiles) if (!consolePath(initial.path) && !afterSizes.has(initial.path) && !files.some(f => f.path === initial.path)) {
       files.push({ path: initial.path, status: 'D', added: 0, removed: 0, binary: true, tooLarge: true, beforeSize: initial.size, afterSize: 0 });
     }
-    const value = { tree, result: { files, revision: createHash('sha256').update(fingerprint).digest('hex'), added: files.reduce((n,f) => n+f.added,0), removed: files.reduce((n,f) => n+f.removed,0) } };
-    this.changesCache.set(record.taskId, { fingerprint, until: Date.now() + 1500, value });
-    return value;
+    return files;
   }
   diff(taskId: string): Promise<WorkspaceChanges> {
     return this.exclusive(taskId, async () => (await this.changes(await this.checkedRecord(taskId))).result);
@@ -626,6 +689,42 @@ export class WorkspaceManager {
       return {files:result.files,commits};
     });
   }
+  async tablePreview(taskId: string, name: string, secrets: SecretService, sessionSecrets: () => readonly string[]): Promise<WorkspaceTablePreview> {
+    const relative = workspaceRelative(name);
+    const unavailable = (reason: string) => ({ status: 'unavailable' as const, path: relative, reason });
+    if (!/\.(csv|tsv)$/i.test(relative)) throw Errors.badRequest('配表预览只支持 CSV 和 TSV 文件。');
+    if (protectedTablePath(relative)) {
+      throw Errors.forbidden('受保护的文件不能预览为配表。');
+    }
+    const currentSecrets = sessionSecrets();
+    const pathRedactor = new HandoffRedactor([...await secrets.forRedaction(relative), ...currentSecrets]);
+    if (pathRedactor.text(relative) !== relative) throw Errors.forbidden('文件名含有受保护的信息，不能预览。');
+    return this.exclusive(taskId, async () => {
+      const record = await this.checkedRecord(taskId);
+      if (record.state !== 'ready') return unavailable('工作副本尚未准备好。');
+      return this.comparisonObjects(record, async env => {
+        const { result, tree } = await this.changes(record, false, env, record.kind === 'worktree');
+        const file = result.files.find(f => f.path === relative);
+        if (!file) return unavailable('该文件已不在任务累计改动中，请刷新改动列表。');
+        if (file.oldPath && protectedTablePath(file.oldPath)) throw Errors.forbidden('原文件受保护，不能预览为配表。');
+        if (file.status === 'D') return unavailable('文件已删除，当前副本没有可预览的配表。');
+        if (file.tooLarge) return unavailable('文件超过 1 MiB，无法预览。');
+        if (file.binary) return unavailable('二进制文件无法预览为配表。');
+        const patch = await this.patchFor(record, file, tree, env);
+        if (patch.patch === null) return unavailable('文本差异超过 1 MiB，无法预览。');
+        // 只读生成补丁时的同一棵树，避免打开用户原项目或随后被替换的磁盘路径。
+        const opts = { ...this.options(record), env };
+        const entry = await this.git.checked(['ls-tree', '-lz', tree, '--', ':(literal)' + relative], opts);
+        const match = /^(?:100644|100755) blob ([a-f0-9]{40,64}) +(\d+)\t([\s\S]+)\0$/.exec(entry.toString());
+        if (!match || match[3] !== relative) return unavailable('当前版本没有可预览的普通文件。');
+        const size = Number(match[2]);
+        if (size > FILE_DIFF_LIMIT) return unavailable('文件超过 1 MiB，无法预览。');
+        const bytes = await this.git.checked(['cat-file', 'blob', match[1]!], { ...opts, maxOutput: size + 1 });
+        return parseTablePreview(relative, bytes, secrets, [...currentSecrets, ...sessionSecrets()]);
+      });
+    });
+  }
+
   fileDiff(taskId: string, relative: string): Promise<WorkspaceFileDiff> {
     return this.fileDiffs(taskId, [relative], diff => diff).then(files => files.get(relative)
       ?? fail('workspace.file', '该文件不在任务改动列表中。'));
@@ -1011,6 +1110,15 @@ export class WorkspaceManager {
   }
 
   async recoverOperations() {
+    // Gateway 从单实例锁内启动，清除上次进程异常退出时未释放的本轮对象。
+    const root = await this.root();
+    for (const entry of await readdir(root,{withFileTypes:true})) {
+      if (!entry.isDirectory() || !/^turn-comparison-[a-zA-Z0-9]{6}$/.test(entry.name)) continue;
+      try {
+        const temporary = await safePath(root,entry.name);
+        await rm(temporary,{recursive:true,force:true,maxRetries:3,retryDelay:50});
+      } catch { console.warn('[workspace] 本轮比较的临时对象暂时无法清理，下次启动将重试。'); }
+    }
     const unresolved:string[]=[];
     for(const {task_id:id} of this.db.all<{task_id:string}>('SELECT task_id FROM workspace_operations')) {
       const operation=this.operation(id);

@@ -43,6 +43,20 @@ export const WorkspaceChange = z.object({
 export type WorkspaceChange = z.infer<typeof WorkspaceChange>;
 export const WorkspaceChanges = z.object({ files: z.array(WorkspaceChange), added: z.number(), removed: z.number(), revision: z.string().optional() });
 export type WorkspaceChanges = z.infer<typeof WorkspaceChanges>;
+export const WorkspaceTurnChanges = z.discriminatedUnion('status', [
+  z.object({
+    status: z.literal('ready'), messageId: z.string(), completedAt: z.number(),
+    files: z.array(WorkspaceChange), totalFiles: z.number().int().nonnegative(),
+    added: z.number().int().nonnegative(), removed: z.number().int().nonnegative(), truncated: z.boolean(),
+  }),
+  z.object({ status: z.literal('unavailable'), messageId: z.string().nullable(), reason: z.string() }),
+]);
+export type WorkspaceTurnChanges = z.infer<typeof WorkspaceTurnChanges>;
+export const WorkspaceTablePreview = z.discriminatedUnion('status', [
+  z.object({ status: z.literal('ready'), path: z.string(), rows: z.array(z.array(z.string())), truncated: z.boolean() }),
+  z.object({ status: z.literal('unavailable'), path: z.string(), reason: z.string() }),
+]);
+export type WorkspaceTablePreview = z.infer<typeof WorkspaceTablePreview>;
 export const WorkspaceFileDiff = z.object({ file: WorkspaceChange, patch: z.string().nullable(), patchHash: z.string().optional() });
 export type WorkspaceFileDiff = z.infer<typeof WorkspaceFileDiff>;
 

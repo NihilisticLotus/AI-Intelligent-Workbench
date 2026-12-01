@@ -423,6 +423,11 @@ const MIGRATIONS: string[] = [
      updated_at INTEGER NOT NULL
    );
    CREATE INDEX idx_diff_comments_task ON diff_comments(task_id, file_path, created_at);`,
+  // v35：每个任务只保留最近正常完成轮的只读摘要。
+  `CREATE TABLE workspace_latest_turn (
+     task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+     summary_json TEXT NOT NULL
+   );`,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

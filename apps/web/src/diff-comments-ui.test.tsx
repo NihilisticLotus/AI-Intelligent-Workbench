@@ -3,7 +3,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { Task, WorkspaceChanges } from '@aic/protocol';
 import { ChangesPanel } from './components/ChangesPanel';
-import { api } from './state/app';
+import { platform } from './platform';
+import { api, notifyPendingAttention } from './state/app';
 import { changeFocus, openChanges } from './state/details';
 
 const task: Task = {
@@ -55,4 +56,15 @@ it('Diff 行级批注与待你决定客户端接口统一走 /api/v1 契约', as
     ['GET', '/tasks/t_child/diff-comments'],
     ['POST', '/tasks/t_child/diff-comments/send'],
   ]);
+});
+
+it('桌面提醒只投递仍待决定的脱敏摘要，已处理项不播报', async () => {
+  const display = vi.spyOn(platform, 'notify').mockResolvedValue(undefined);
+  vi.spyOn(api, 'attention').mockResolvedValue({ approvalCount: 1, questionCount: 0, items: [{
+    id: 'approval:a1', kind: 'approval', taskId: 't1', approvalId: 'a1', roomId: null, roleName: '数值',
+    taskTitle: '跳跃复核', summary: '核对（已隐藏路径）', createdAt: 1,
+  }] });
+  await notifyPendingAttention(new Set(['a1','已处理']), new Set(['旧讨论室']));
+  expect(display).toHaveBeenCalledTimes(1);
+  expect(display.mock.calls[0]?.[0]).toMatchObject({title:'有审批等你处理 · 数值 · 跳跃复核',body:'核对（已隐藏路径）',tag:'approval:a1'});
 });

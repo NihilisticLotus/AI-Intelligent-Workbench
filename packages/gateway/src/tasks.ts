@@ -1062,10 +1062,13 @@ export class TaskService {
   }
 
   /** 发一条用户消息并在后台跑一轮 */
-  private startTurn(taskId: string, text: string, attachments: AttachmentInfo[] = [], inputs: PromptAttachment[] = [], handoff?: {record:HandoffRecord;original:TaskRow;input:PromptInput}, triggerSource: TaskSource = 'manual'): string {
+  private startTurn(taskId: string, text: string, attachments: AttachmentInfo[] = [], inputs: PromptAttachment[] = [], handoff?: {record:HandoffRecord;original:TaskRow;input:PromptInput}, triggerSource: TaskSource = 'manual', receipt?: (messageId: string) => void): string {
     const messageId = newId('m');
-    this.touch(taskId, true);
-    if(text || attachments.length)this.events.append({ type: 'message.user', taskId, sessionId: this.runtimes.get(taskId)?.sessionId ?? null, data: { messageId, text, ...(attachments.length ? { attachments } : {}) } });
+    this.db.tx(() => {
+      receipt?.(messageId);
+      this.touch(taskId, true);
+      if (text || attachments.length) this.events.append({ type: 'message.user', taskId, sessionId: this.runtimes.get(taskId)?.sessionId ?? null, data: { messageId, text, ...(attachments.length ? { attachments } : {}) } });
+    });
     // 同步占住“忙碌”状态：避免两条 prompt 同时进来，也让会话启动期间的 cancel 能找到这个回合
     this.attachments?.markUsed(taskId, attachments.map((a) => a.id));
     const abort = new AbortController();
@@ -1356,7 +1359,7 @@ export class TaskService {
     }
   }
 
-  async prompt(taskId: string, text: string, attachmentIds: string[] = [], target?:HandoffTarget, options:HandoffSendOptions={},reverseOf?:string,restore?:{checkpoint:string;revision:string}, triggerSource: TaskSource = 'manual', roomTurn = false): Promise<{ taskId: string; messageId: string;pendingHandoffId?:string }> {
+  async prompt(taskId: string, text: string, attachmentIds: string[] = [], target?:HandoffTarget, options:HandoffSendOptions={},reverseOf?:string,restore?:{checkpoint:string;revision:string}, triggerSource: TaskSource = 'manual', roomTurn = false, receipt?: (messageId: string) => void): Promise<{ taskId: string; messageId: string;pendingHandoffId?:string }> {
     const isRoomRoot = !!this.db.get('SELECT 1 FROM rooms WHERE task_id=?', taskId);
     if (!roomTurn && (isRoomRoot || (this.roomManaged(taskId) && (target || this.roomLifecycle?.busy(taskId))))) throw Errors.invalidState('请在讨论室内发送本轮消息，岗位路由由讨论室管理');
     const row = this.getRow(taskId);
@@ -1383,7 +1386,7 @@ export class TaskService {
     if (a.infos.some((x) => x.kind === 'image') && visionOf(info ? { ...info, models: configModels ?? info.models } : undefined, switching?target?.model??null:row.model) === false) {
       throw new AppError(415, { code: ErrorCode.AttachmentUnsupported, message: (info?.displayName ?? row.agent) + ' · ' + (row.model ?? '当前模型') + ' 看不了图片', actions: [{ label: '换模型', action: 'task.switch_model', args: { taskId } }] });
     }
-    if (!switching || !target) return { taskId, messageId: this.startTurn(taskId, text, a.infos, a.inputs, undefined, triggerSource) };
+    if (!switching || !target) return { taskId, messageId: this.startTurn(taskId, text, a.infos, a.inputs, undefined, triggerSource, receipt) };
     if(!this.handoffs) throw Errors.invalidState('交接服务尚未就绪');
     this.checkTaskPermission(destination,row.permission_level,!!this.workspaces?.get(taskId));
     if(agent) this.checkPermission(agent,row.permission_level,!!this.workspaces?.get(taskId));

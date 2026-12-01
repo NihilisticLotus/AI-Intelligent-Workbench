@@ -627,22 +627,34 @@ export class WorkspaceManager {
     });
   }
   fileDiff(taskId: string, relative: string): Promise<WorkspaceFileDiff> {
-    workspaceRelative(relative);
+    return this.fileDiffs(taskId, [relative], diff => diff).then(files => files.get(relative)
+      ?? fail('workspace.file', '该文件不在任务改动列表中。'));
+  }
+
+  /** 同一批意见共享一棵比较树；临时 Git 对象在全部文件读完后释放。 */
+  fileDiffs<T>(taskId: string, paths: readonly string[], select: (diff: WorkspaceFileDiff) => T): Promise<Map<string, T>> {
+    const selected = new Set(paths.map(workspaceRelative));
     return this.exclusive(taskId, async () => {
       const record = await this.checkedRecord(taskId);
-      return this.comparisonObjects(record,env=>this.patchFor(record,relative,env));
+      return this.comparisonObjects(record, async env => {
+        const { result, tree } = await this.changes(record, false, env, record.kind === 'worktree');
+        const patches = new Map<string, T>();
+        for (const file of result.files) {
+          if (selected.has(file.path)) patches.set(file.path, select(await this.patchFor(record, file, tree, env)));
+        }
+        return patches;
+      });
     });
   }
-  private async patchFor(record:WorkspaceRecord, relative:string, env:NodeJS.ProcessEnv):Promise<WorkspaceFileDiff> {
-      const { result, tree } = await this.changes(record,false,env,record.kind==='worktree');
-      const file = result.files.find(f => f.path === relative);
-      if (!file) return fail('workspace.file', '该文件不在任务改动列表中。');
+
+  private async patchFor(record: WorkspaceRecord, file: WorkspaceChange, tree: string, env: NodeJS.ProcessEnv): Promise<WorkspaceFileDiff> {
       if (file.binary || file.tooLarge) return { file, patch: null };
       try {
         const patch = await this.git.checked(['diff','--no-ext-diff','--no-textconv','--find-renames',record.baseRef!,tree,'--', ...(file.oldPath ? [file.oldPath] : []), file.path], {
           ...this.options(record), maxOutput: FILE_DIFF_LIMIT, env: { ...env,GIT_LITERAL_PATHSPECS: '1' },
         });
-        return { file, patch: patch.toString('utf8') };
+        const text = patch.toString('utf8');
+        return { file, patch: text, patchHash: createHash('sha256').update(text).digest('hex') };
       } catch (e) {
         if (e instanceof GitError && e.kind === 'output_limit') return { file: { ...file, tooLarge: true }, patch: null };
         throw e;

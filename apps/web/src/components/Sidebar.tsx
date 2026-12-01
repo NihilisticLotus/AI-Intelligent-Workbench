@@ -4,7 +4,7 @@ import { FeatureKey, type AttentionItem, type AttentionSummary, type Group, type
 import { RoleRosterButton } from './role-roster';
 import { Icon } from './Icon';
 import { AgentBadge, Dialog, StatusMark, confirmDialog, nameDialog, openMenu, toastErrorOf, useAgentName } from './ui';
-import { api, attentionVersion, createGroup, deleteGroup, patchTask, removeProject, renameGroup, renameProject, useApp } from '../state/app';
+import { api, attentionVersion, openAttentionItem, createGroup, deleteGroup, patchTask, removeProject, renameGroup, renameProject, useApp } from '../state/app';
 import { setPref, usePref } from '../state/prefs';
 import { navigate, routeStore, toast, type Route } from '../state/ui';
 import { useStore } from '../state/store';
@@ -39,10 +39,13 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
   const pending = useMemo(() => Object.values(approvals).filter((a) => a.status === 'pending').sort((a, b) => a.createdAt - b.createdAt), [approvals]);
   const attVer = useStore(attentionVersion, (v) => v);
   const [attention, setAttention] = useState<AttentionSummary | null>(null);
+  const [attentionFailed, setAttentionFailed] = useState(false);
   const [attentionOpen, setAttentionOpen] = useState(false);
   useEffect(() => {
     let live = true;
-    void api.attention().then((res) => { if (live) setAttention(res); }).catch(() => { /* 离线时退回本地待审批 */ });
+    void api.attention().then((res) => { if (live) { setAttention(res); setAttentionFailed(false); } }).catch(() => {
+      if (live) { setAttention(null); setAttentionFailed(true); setAttentionOpen(false); }
+    });
     return () => { live = false; };
   }, [pending.length, attVer, conn]);
   const totalAttention = attention ? attention.approvalCount + attention.questionCount : pending.length;
@@ -68,9 +71,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
   };
   const openAttentionTarget = (item: AttentionItem) => {
     setAttentionOpen(false);
-    setPref('workView', 'chat');
-    navigate({ page: 'task', taskId: item.taskId });
-    if (item.approvalId) requestFocusApproval(item.approvalId);
+    openAttentionItem(item);
   };
   const goPending = () => {
     if (attention && attention.items.length > 0) {
@@ -108,11 +109,12 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
         <Icon name="plus" /><span className="sb-label">新建任务</span><kbd>Alt N</kbd>
       </button>
       <button type="button" className={'sb-item' + (totalAttention ? ' attn' : '')} onClick={goPending}
-        aria-label={totalAttention ? `等你处理：${totalAttention} 项` : '等你处理：没有'} aria-disabled={!totalAttention}
-        title={totalAttention ? '查看待审批与岗位请示（Ctrl+Shift+A 跳到审批）' : '现在没有要你处理的事'}>
+        aria-label={totalAttention ? `等你处理：${totalAttention} 项` : attentionFailed ? '等你处理：待同步' : '等你处理：没有'} aria-disabled={!totalAttention}
+        title={totalAttention ? '查看待审批与岗位请示（Ctrl+Shift+A 跳到审批）' : attentionFailed ? '待办未同步，可重试' : '现在没有要你处理的事'}>
         <Icon name="shield" /><span className="sb-label">等你处理</span>
         {totalAttention ? <span className="badge">{totalAttention}</span> : null}
       </button>
+      {attentionFailed && <button type="button" className="sb-item" onClick={() => attentionVersion.set(v => v + 1)}>待办未同步 · 重试</button>}
       {attentionOpen && attention ? (
         <Dialog title="待你决定" className="attention-dialog" onClose={() => setAttentionOpen(false)}>
           <p className="hint">按审批优先汇总待处理操作与讨论室岗位请示，点击直达对应现场。</p>

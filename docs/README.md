@@ -40,6 +40,7 @@
 | 目录 | 说明 |
 |---|---|
 | [acceptance/](acceptance/) | 每一步的验收记录 |
+| [acceptance/workbench-review-2026-12-01.md](acceptance/workbench-review-2026-12-01.md) | 全工作台复审、问题单、冻结源码门禁与配对窄屏 Edge 证据 |
 | [acceptance/step-2.6.md](acceptance/step-2.6.md) | 三种发言规则、权限继承、父任务取消、侧聊隔离及独立复审的离线浏览器证据 |
 | [acceptance/orca-batch-1.md](acceptance/orca-batch-1.md) | Orca 第一批合入验收：讨论室直达子任务 Diff 行级意见回传、文件再变更过时告警、并行看板岗位标识与「待你决定」聚合 |
 | [acceptance/step-2.5.md](acceptance/step-2.5.md) | 常驻岗位、四分类记忆、技能提案和团队模板的离线门禁、浏览器验收及独立复审 |
@@ -108,3 +109,14 @@
 - [本机配对请求和失败结果缺少访问审计](issues/ISSUE-0159-lan-local-pairing-audit.md)
 - [设备吊销后旧弹窗遮住手机配对页](issues/ISSUE-0160-revoked-device-overlays.md)
 - [正常顺延多个端口时局域网用例误报](issues/ISSUE-0161-lan-port-fallback-assertion.md)
+
+### 2026-12-01 工作台复审问题单
+
+- [ISSUE-0194 改动原行混入制作人指令并保留敏感摘录](issues/ISSUE-0194-diff-source-authority.md)
+- [ISSUE-0195 待办摘要和离桌提醒可能展示本机路径及凭据](issues/ISSUE-0195-attention-private-fields.md)
+- [ISSUE-0196 多页修订可能覆盖意见且发送回执与消息分离](issues/ISSUE-0196-diff-delivery-transaction.md)
+- [ISSUE-0197 同一行换内容后旧页面仍能落下批注](issues/ISSUE-0197-diff-anchor-refresh.md)
+- [ISSUE-0198 岗位请示与徽标可能提前送达或停留在旧状态](issues/ISSUE-0198-attention-round-consistency.md)
+- [ISSUE-0199 配对手机显示可更改的讨论规则](issues/ISSUE-0199-paired-room-controls.md)
+- [ISSUE-0200 多文件评审和长侧聊重复读取历史](issues/ISSUE-0200-review-and-chat-bounded-reads.md)
+- [ISSUE-0201 计划基线和历史验收索引混淆已交付与预研](issues/ISSUE-0201-phase-two-document-baseline.md)

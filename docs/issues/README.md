@@ -199,3 +199,11 @@
 | [ISSUE-0191](ISSUE-0191-role-memory-and-team-review.md) | 岗位并发派发、会话记忆恢复、技能采纳回滚与团队模板重复确认 | fixed | bug | 2026-11-30 | 2026-11-30 |
 | [ISSUE-0192](ISSUE-0192-room-review-and-side-chat.md) | 讨论室固定会审误熔断、委派收尾与侧聊重开状态 | fixed | bug | 2026-11-30 | 2026-11-30 |
 | [ISSUE-0193](ISSUE-0193-room-parallel-and-sidechat-isolation.md) | 并行拆单去重超限抢杀、请示丢结论、讨论室串稿与侧聊切任务失态 | fixed | bug | 2026-11-30 | 2026-11-30 |
+| [ISSUE-0194](ISSUE-0194-diff-source-authority.md) | 改动原行混入制作人指令并保留敏感摘录 | fixed | bug | 2026-12-01 | 2026-12-01 |
+| [ISSUE-0195](ISSUE-0195-attention-private-fields.md) | 待办摘要和离桌提醒可能展示本机路径及凭据 | fixed | bug | 2026-12-01 | 2026-12-01 |
+| [ISSUE-0196](ISSUE-0196-diff-delivery-transaction.md) | 多页修订可能覆盖意见且发送回执与消息分离 | fixed | bug | 2026-12-01 | 2026-12-01 |
+| [ISSUE-0197](ISSUE-0197-diff-anchor-refresh.md) | 同一行换内容后旧页面仍能落下批注 | fixed | bug | 2026-12-01 | 2026-12-01 |
+| [ISSUE-0198](ISSUE-0198-attention-round-consistency.md) | 岗位请示与徽标可能提前送达或停留在旧状态 | fixed | bug | 2026-12-01 | 2026-12-01 |
+| [ISSUE-0199](ISSUE-0199-paired-room-controls.md) | 配对手机显示可更改的讨论规则 | fixed | bug | 2026-12-01 | 2026-12-01 |
+| [ISSUE-0200](ISSUE-0200-review-and-chat-bounded-reads.md) | 多文件评审和长侧聊重复读取历史 | fixed | bug | 2026-12-01 | 2026-12-01 |
+| [ISSUE-0201](ISSUE-0201-phase-two-document-baseline.md) | 计划基线和历史验收索引混淆已交付与预研 | fixed | 技术债 | 2026-12-01 | 2026-12-01 |

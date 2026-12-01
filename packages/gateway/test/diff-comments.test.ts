@@ -1,7 +1,8 @@
-import { writeFileSync } from 'node:fs';
+import { renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AttentionSummary, DiffComment, DiffCommentList, RoleInput, Room, SendDiffCommentsResult } from '@aic/protocol';
+import { formatDiffFeedbackPrompt, DiffComments } from '../src/diff-comments';
 import { saveRole } from '../src/roles';
 import { MemorySecretStore } from '../src/secrets';
 import { makeProject, startGw, type TestGw } from './helpers';
@@ -162,11 +163,19 @@ it('GET /api/v1/attention 按审批优先聚合待审批与讨论室请示，含
       : { summary: '已算完两套数值', question: '最终采用硬核还是爽快曲线？' };
     s.events.append({ taskId: id, sessionId: null, type: 'message.done', data: { messageId: 'att_' + id, text: JSON.stringify(payload) } });
   });
+  let stateAtNotice: string | undefined;
+  const detach = s.events.bus.on(e => {
+    if (e.type === 'session.notice' && e.data.text.startsWith('待你决定：')) {
+      stateAtNotice = s.db.get<{ state: string }>('SELECT state FROM room_rounds WHERE room_id=? ORDER BY rowid DESC LIMIT 1', root)?.state;
+    }
+  });
   const started = await api('POST', '/tasks/' + root + '/room', { text: '决定战斗体力', mode: 'lead', split: true });
   expect(started.status).toBe(202);
   await vi.waitFor(async () => expect((await room()).rounds.at(-1)?.state).toBe('paused'), { timeout: 15000 });
 
   // 2. 验证 GET /api/v1/attention 汇总该请示与岗位名，且事件流已发出实时「待你决定：」通知
+  detach();
+  expect(stateAtNotice).toBe('paused');
   const att = AttentionSummary.parse((await api('GET', '/attention')).json);
   expect(att.questionCount).toBe(1);
   expect(att.items[0]).toMatchObject({
@@ -179,4 +188,127 @@ it('GET /api/v1/attention 按审批优先聚合待审批与讨论室请示，含
   expect(att.items[0]?.summary).toContain('最终采用硬核还是爽快曲线？');
   const notices = s.events.read({ taskId: root, after: 0, limit: 200 }).filter((e) => e.type === 'session.notice');
   expect(notices.some((e) => e.type === 'session.notice' && e.data.text.startsWith('待你决定：数值'))).toBe(true);
+});
+
+async function feedbackFixture() {
+  const task = await api('POST', '/tasks', { projectId: project, agent: 'fake', permission: 'readonly', title: '行批注', prompt: '复核', deferPrompt: true });
+  expect(task.status, task.text).toBe(201);
+  const id = task.json.id as string;
+  const work = gw.gw.services.tasks.get(id).workspace!.path!;
+  writeFileSync(join(work, 'speed.txt'), 'speed = 12\n');
+  await gw.gw.services.workspaces.snapshot(id, '初始意见');
+  const path = `/tasks/${id}/diff-comments`;
+  const anchor = { filePath: 'speed.txt', side: 'new', oldLine: null, newLine: 1, lineKind: 'add', lineText: 'speed = 12', body: '复核速度' };
+  return { id, path, work, anchor };
+}
+
+it('保存前同一行已换内容时拒绝旧锚，保留制作人修改机会', async () => {
+  const { id, path, work, anchor } = await feedbackFixture();
+  writeFileSync(join(work, 'speed.txt'), 'speed = 16\n');
+  await gw.gw.services.workspaces.snapshot(id, '调整速度');
+  expect((await api('POST', path, anchor)).status).toBe(409);
+  expect((await api('GET', path)).json.items).toEqual([]);
+});
+
+it('第二个标签页不能覆盖、删除或发送已经编辑过的版本', async () => {
+  const { path, anchor } = await feedbackFixture();
+  const c = DiffComment.parse((await api('POST', path, anchor)).json);
+  const item = path + '/' + c.id;
+  const first = await api('PATCH', item, { body: '新意见', expectedUpdatedAt: c.updatedAt });
+  expect(first.status).toBe(200);
+  expect((await api('PATCH', item, { body: '旧编辑', expectedUpdatedAt: c.updatedAt })).status).toBe(409);
+  expect((await api('DELETE', item + '?expectedUpdatedAt=' + c.updatedAt)).status).toBe(409);
+  expect((await api('POST', path + '/send', { commentIds: [c.id], expectedVersions: { [c.id]: c.updatedAt } })).status).toBe(409);
+  expect((await api('GET', path)).json.items[0].body).toBe('新意见');
+});
+
+it('回执写入失败时同一次发送不留下用户消息，也不启动岗位', async () => {
+  const { id, path, anchor } = await feedbackFixture();
+  const c = DiffComment.parse((await api('POST', path, anchor)).json);
+  const s = gw.gw.services;
+  s.db.exec("CREATE TEMP TRIGGER fail_receipt BEFORE UPDATE OF sent_message_id ON diff_comments BEGIN SELECT RAISE(ABORT,'模拟写入失败'); END");
+  const seq = s.events.lastSeq();
+  expect((await api('POST', path + '/send', { commentIds: [c.id] })).status).toBe(500);
+  expect(s.events.read({ taskId: id, after: seq, limit: 100 }).some(e => e.type === 'message.user')).toBe(false);
+  expect(s.tasks.get(id).status).toBe('draft');
+  expect((await api('GET', path)).json.items[0].status).toBe('draft');
+});
+
+it('发送复查期间编辑正文则拦截旧版本，已解决或重复选择不能重发', async () => {
+  const { id, path, anchor } = await feedbackFixture();
+  const c = DiffComment.parse((await api('POST', path, anchor)).json);
+  const s = gw.gw.services;
+  const service = new DiffComments(s);
+  const read = service.list.bind(service);
+  vi.spyOn(service, 'list').mockImplementationOnce(async (...args) => {
+    const snapshot = await read(...args);
+    await service.patch(id, c.id, { body: '另一标签页已修改' });
+    return snapshot;
+  });
+  await expect(service.send(id, { includeOutdated: false })).rejects.toThrow();
+  expect((await api('POST', path + '/send', { commentIds: [c.id, c.id] })).status).toBe(400);
+  await api('PATCH', path + '/' + c.id, { status: 'resolved' });
+  expect((await api('POST', path + '/send', { commentIds: [c.id] })).status).toBe(409);
+});
+
+it('交回时文件名和原行只作参考，制作人的意见独立保留', async () => {
+  const { path, anchor } = await feedbackFixture();
+  const c = DiffComment.parse((await api('POST', path, anchor)).json);
+  const prompt = formatDiffFeedbackPrompt([c]);
+  expect(prompt).toContain('<<<AIC-SOURCE:external_data>>>');
+  expect(prompt.indexOf(c.lineText)).toBeLessThan(prompt.indexOf('<<<AIC-END:external_data>>>'));
+  expect(prompt.indexOf(c.body)).toBeGreaterThan(prompt.indexOf('<<<AIC-END:external_data>>>'));
+});
+
+it('待决定批量读取时对标题、岗位和摘要脱敏，归档后的请示不再占用待办', async () => {
+  const s = gw.gw.services;
+  const fixtureValue = '测试内存凭据样本12345';
+  await s.secrets.save(fixtureValue);
+  const question = '请核对 C:/demo/private/scene.txt';
+  s.db.run('UPDATE tasks SET title=? WHERE id=?', '审核 '+fixtureValue, root);
+  s.db.run("INSERT INTO room_rounds(id,room_id,text,mode,state,note,posts) VALUES(?,?,'议题','lead','paused',?,?)",
+    'round_fixture', root, question, JSON.stringify([{ kind: 'question', taskId: root, roleId: ids[0], text: question }]));
+  const response = await api('GET', '/attention');
+  expect(response.json.questionCount).toBe(1);
+  expect(response.text).not.toContain(fixtureValue);
+  expect(response.text).not.toContain('private/scene.txt');
+  s.db.run("UPDATE tasks SET status='discarded' WHERE id=?", root);
+  expect((await api('GET', '/attention')).json.questionCount).toBe(0);
+});
+
+it('文本变二进制、删除、改名、回滚及结束后旧意见均不能直接交回', async () => {
+  const { id, path, work, anchor } = await feedbackFixture();
+  const c = DiffComment.parse((await api('POST', path, anchor)).json);
+  const s = gw.gw.services;
+  for (const change of [
+    () => writeFileSync(join(work, 'speed.txt'), Buffer.from([0, 1, 2])),
+    () => renameSync(join(work, 'speed.txt'), join(work, 'renamed.txt')),
+    () => unlinkSync(join(work, 'renamed.txt')),
+  ]) {
+    change();
+    await s.workspaces.snapshot(id, '复核边界');
+    expect((await api('GET', path)).json.items[0].outdated).toBe(true);
+    expect((await api('POST', path + '/send', { commentIds: [c.id] })).status).toBe(409);
+  }
+  s.db.run("UPDATE tasks SET status='merged' WHERE id=?", id);
+  expect((await api('PATCH', path + '/' + c.id, { status: 'resolved' })).status).toBe(409);
+  expect((await api('DELETE', path + '/' + c.id)).status).toBe(409);
+});
+
+it('长行以 patch 指纹验证同前缀的旧页面，同文件多条意见只读取一次比较树', async () => {
+  const { id, path, work, anchor } = await feedbackFixture();
+  const prefix = 'A'.repeat(4000);
+  const s = gw.gw.services;
+  writeFileSync(join(work, 'speed.txt'), prefix + '1\n');
+  await s.workspaces.snapshot(id, '长行一');
+  const original = await api('GET', `/tasks/${id}/changes/file?path=speed.txt`);
+  const payload = { ...anchor, lineText: prefix, patchHash: original.json.patchHash };
+  expect((await api('POST', path, payload)).status).toBe(201);
+  expect((await api('POST', path, payload)).status).toBe(201);
+  writeFileSync(join(work, 'speed.txt'), prefix + '2\n');
+  await s.workspaces.snapshot(id, '长行二');
+  expect((await api('POST', path, payload)).status).toBe(409);
+  const batch = vi.spyOn(s.workspaces, 'fileDiffs');
+  expect((await api('GET', path)).json.items.every((c: DiffComment) => c.outdated)).toBe(true);
+  expect(batch).toHaveBeenCalledTimes(1);
 });

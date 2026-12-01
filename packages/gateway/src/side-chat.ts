@@ -26,7 +26,11 @@ export class SideChat {
       const quote=await clean(body.quote);
       const file=body.file ? await clean(body.file) : null;
       const question=await clean(body.question);
-      const previous=await Promise.all(this.list(taskId).slice(-6).map(q=>Promise.all([clean(q.question),clean(q.answer)])));
+      const recentSide = s.db.all<{entry:string}>('SELECT entry FROM side_threads WHERE task_id=? ORDER BY rowid DESC LIMIT 6',taskId);
+      const previous = await Promise.all(recentSide.reverse().map(async row => {
+        const q = SideAnswer.parse(JSON.parse(row.entry));
+        return Promise.all([clean(q.question),clean(q.answer)]);
+      }));
       const rows=s.events.completedMessages(taskId,24,0,true);
       const recent=await Promise.all(rows.map(async row=>({...row,text:clipBytes(await clean(row.text),4000)})));
       let patch='';

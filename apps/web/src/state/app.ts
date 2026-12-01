@@ -3,7 +3,7 @@
 import {
   PromptResult, type HandoffTarget, type HandoffSendOptions, ErrorCode, type AgentKind, type AgentLoginBody, type AgentProfile, type ApiError, type CreateProfileBody, type Device,
   type EventEnvelope, type Group, type Hello, type PatchAgentBody, type PatchProfileBody, type PermissionLevel,
-  type LanPairingStatus, type Project, type Task,
+  type AttentionItem, type LanPairingStatus, type Project, type Task,
 } from '@aic/protocol';
 import { ApiRequestError, HttpClient, toApiError } from '../api/http';
 import { Credentials } from '../api/credentials';
@@ -87,12 +87,34 @@ function flushEvents() {
   sideEffects(before, batch);
 }
 
+/** 桌面提示和读屏播报只使用 Gateway 已脱敏的待办快照。过期事件不再播报。 */
+export async function notifyPendingAttention(approvals: Set<string>, rooms: Set<string>) {
+  if (!approvals.size && !rooms.size) return;
+  const snapshot = await api.attention();
+  for (const item of snapshot.items) {
+    const approval = item.approvalId !== null;
+    if (item.approvalId ? !approvals.has(item.approvalId) : !rooms.has(item.taskId)) continue;
+    const subject = [item.roleName, item.taskTitle].filter(Boolean).join(' · ');
+    const title = (approval ? '有审批等你处理' : '岗位需要你决定') + (subject ? ' · ' + subject : '');
+    announce(title + '：' + item.summary);
+    void platform.notify({ title, body: item.summary, tag: item.id, onClick: () => openAttentionItem(item) });
+  }
+}
+
+export function openAttentionItem(item: AttentionItem) {
+  setPref('workView', 'chat');
+  navigate({ page: 'task', taskId: item.taskId });
+  if (item.approvalId) requestFocusApproval(item.approvalId);
+}
+
 /** 事件带来的界面副作用：播报、系统通知 */
 function sideEffects(before: AppState, batch: EventEnvelope[]) {
   if (batch.some((ev) => ev.type === 'independent.catalog_changed')) {
     set((s) => ({ ...s, independentCatalogVersion: s.independentCatalogVersion + 1 }));
     void refreshAgents().catch(() => { /* 目录页保留错误提示，断线后由完整快照恢复。 */ });
   }
+  const approvals = new Set<string>();
+  const rooms = new Set<string>();
   for (const ev of batch) {
     if (ev.type === 'access.lan_suspended') lanSuspendedSeq.set(() => ev.seq);
     if (ev.type === 'pairing.requested') pairingUsedSeq.set(() => ev.seq);
@@ -106,38 +128,15 @@ function sideEffects(before: AppState, batch: EventEnvelope[]) {
       void platform.notify({ title: '有远程操作等你确认', body: ev.data.deviceName, tag: ev.data.id });
     }
     if (ev.type === 'approval.requested' && !before.approvals[ev.data.approval.id] && ev.data.approval.status === 'pending') {
-      const a = ev.data.approval;
-      const taskTitle = appStore.get().tasks[a.taskId]?.title;
-      announce(`新审批：${a.title}`);
+      approvals.add(ev.data.approval.id);
       attentionVersion.set((v) => v + 1);
-      void platform.notify({
-        title: taskTitle ? `有审批等你处理 · ${taskTitle}` : '有审批等你处理',
-        body: a.title,
-        tag: a.id,
-        onClick: () => {
-          setPref('workView', 'chat');
-          navigate({ page: 'task', taskId: a.taskId });
-          requestFocusApproval(a.id);
-        },
-      });
     }
     if (ev.type === 'approval.resolved') {
       attentionVersion.set((v) => v + 1);
     }
     if (ev.type === 'session.notice' && ev.taskId && ev.data.text.startsWith('待你决定：')) {
-      const targetTaskId = ev.taskId;
-      const taskTitle = appStore.get().tasks[targetTaskId]?.title;
-      announce(ev.data.text);
+      rooms.add(ev.taskId);
       attentionVersion.set((v) => v + 1);
-      void platform.notify({
-        title: taskTitle ? `岗位需要你决定 · ${taskTitle}` : '岗位需要你决定',
-        body: ev.data.text.replace(/^待你决定：/, ''),
-        tag: `room-q-${targetTaskId}-${ev.seq}`,
-        onClick: () => {
-          setPref('workView', 'chat');
-          navigate({ page: 'task', taskId: targetTaskId });
-        },
-      });
     }
     if (ev.type === 'task.updated' && ev.taskId && appStore.get().tasks[ev.taskId]?.roomId === ev.taskId) {
       attentionVersion.set((v) => v + 1);
@@ -156,6 +155,7 @@ function sideEffects(before: AppState, batch: EventEnvelope[]) {
       void loadProfiles(ev.data.agent.kind).catch(() => { /* 下次再说 */ });
     }
   }
+  void notifyPendingAttention(approvals, rooms).catch(() => { /* 无可核对的摘要；侧栏提供重试。 */ });
 }
 
 // ---------- 启动 ----------

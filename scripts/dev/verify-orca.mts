@@ -8,7 +8,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { RoleInput } from '../../packages/protocol/src/index';
 import { saveRole } from '../../packages/gateway/src/roles';
 import { MemorySecretStore } from '../../packages/gateway/src/secrets';
-import { startLanGateway } from '../../packages/gateway/test/fixtures/lan-gateway';
+import { WsClient } from '../../packages/gateway/test/helpers';
+import { LAN_ALIAS, LAN_SELECTION, startLanGateway } from '../../packages/gateway/test/fixtures/lan-gateway';
 
 const root = mkdtempSync(path.join(tmpdir(), 'aic-orca-browser-'));
 const assetsDir = process.env.AIC_ORCA_ASSETS_DIR || path.join(root, 'shots');
@@ -168,8 +169,18 @@ try {
   await check("document.querySelector('.diff-table')?.innerText.includes('jumpSpeed = 12')");
 
   // 3. 在改动行（新行 2）添加行级意见并保存
-  await click(`document.querySelector('button[aria-label="在第 2 行添加意见"]')`);
+  await click("document.querySelector('tr.diff-add .diff-add-btn')");
   await type(element('#diff-comment-input'), '起跳初速度偏低，改成 15 再测手感');
+  // 不主动发刷新事件，模拟用户仍看着旧差异时，副本已被另一个编辑器改写。
+  writeFileSync(path.join(childWorktree, 'jump.txt'), 'gravity = 9.8\njumpSpeed = 13\n');
+  await press('保存意见');
+  await check("document.querySelector('.changes-panel [role=alert]')?.innerText.includes('差异已经变化')");
+  await check("document.querySelector('#diff-comment-input')?.value.includes('起跳初速度偏低')");
+  await shot('review-anchor-conflict');
+  await press('重新读取改动和意见');
+  await check("document.querySelector('.diff-table')?.innerText.includes('jumpSpeed = 13')");
+  await click("document.querySelector('tr.diff-add .diff-add-btn')");
+
   await press('保存意见');
   await check("document.querySelector('.diff-comment-card')?.innerText.includes('起跳初速度偏低，改成 15 再测手感')");
   await shot('diff-comment-inline');
@@ -228,12 +239,18 @@ try {
     '岗位需要制作人决定：偏向硬核精准还是爽快连跳？',
     JSON.stringify([{ taskId: childId, roleId: numRole.id, text: '偏向硬核精准还是爽快连跳？', kind: 'question', files: [] }]),
   );
+  // 聚合接口暂时不可达时，旧徽标不能冒充已同步；通过网页重试恢复。
+  await send('Network.enable');
+  await send('Network.setBlockedURLs', { urls: ['*/api/v1/attention*'] });
   s.events.append({
     type: 'session.notice',
     taskId: roomId,
     sessionId: null,
     data: { level: 'warn', text: '待你决定：数值设计 请示 — 偏向硬核精准还是爽快连跳？' },
   });
+  await check("document.querySelector('.sidebar')?.innerText.includes('待办未同步 · 重试')");
+  await send('Network.setBlockedURLs', { urls: [] });
+  await press('待办未同步 · 重试');
   await check("document.querySelector('.sidebar .sb-item.attn .badge')?.innerText.trim()==='1'");
   await click(`document.querySelector('.sidebar .sb-item.attn')`);
   await check("document.querySelector('.room-history')?.innerText.includes('偏向硬核精准还是爽快连跳？')");
@@ -247,6 +264,33 @@ try {
   const overflowDark = await evaluate('document.documentElement.scrollWidth <= window.innerWidth + 1');
   assert.equal(overflowDark, true, '390 窄屏深色模式不应横向溢出');
   await shot('mobile-390-dark');
+  // 使用第二个回环地址模拟局域网监听，经过真实配对、电脑确认和手机端 Cookie + 设备密钥登录。
+  s.auth.newPairingCode();
+  const localToken = await t.pair('验收电脑');
+  assert.equal((await t.api('PUT', '/access/lan', { token: localToken, body: LAN_SELECTION })).status, 200);
+  const computer = await WsClient.connect(t.port, localToken);
+  try {
+    await computer.call({ op: 'subscribe', data: { lastSeq: s.events.lastSeq() } });
+    // 本机浏览器仍保持连接，手机用独立地址与设备身份。
+    const desktopTab = await fetch(debug + '/json/new?' + encodeURIComponent('http://127.0.0.1:' + t.port), { method: 'PUT' });
+    assert.equal(desktopTab.ok, true);
+    const pairing = await t.api('POST', '/pairing/local-code', { token: localToken });
+    assert.equal(pairing.status, 200);
+    await send('Page.navigate', { url: 'http://' + LAN_ALIAS + ':' + t.port + '/' });
+    await type(element('#lan-pair-code'), pairing.json.code);
+    await press('配对');
+    const request = await computer.waitEvent(e => e.type === 'pairing.requested');
+    const decision = await t.api('POST', '/pairing/requests/' + request.data.id + '/decision', { token: localToken, body: { allow: true } });
+    assert.equal(decision.status, 200);
+    await check("document.querySelector('.app')");
+    await evaluate('location.hash=' + JSON.stringify('#/t/' + roomId));
+    await check("document.querySelector('.room-options select')?.disabled");
+    await check("document.querySelector('.room-options')?.innerText.includes('请在电脑上设置')");
+    assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth + 1'), true);
+    await shot('paired-lan-room');
+  } finally {
+    await computer.close();
+  }
   assert.deepEqual(errors, [], '浏览器运行期间不应出现未捕获异常');
   console.log('ORCA_BROWSER_OK', JSON.stringify({ assetsDir, approvedCount, projectId: project.id, leadRole: leadRole.id, numRole: numRole.id }));
 } finally {

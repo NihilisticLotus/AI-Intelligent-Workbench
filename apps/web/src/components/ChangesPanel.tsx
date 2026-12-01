@@ -16,6 +16,7 @@ interface DraftAnchor {
   newLine: number | null;
   lineKind: 'add' | 'remove' | 'context';
   lineText: string;
+  patchHash?: string;
 }
 
 const statusLabel: Record<DiffComment['status'], string> = {
@@ -39,11 +40,12 @@ export function ChangesPanel({ task, changes, error, refresh }: { task: Task; ch
   // Diff 行级评审意见状态（借鉴 Orca Review AI Output，按 AI Console /api/v1 原生持久化）
   const [comments, setComments] = useState<DiffComment[]>([]);
   const [commentsRev, setCommentsRev] = useState(0);
+  const [readError, setReadError] = useState<string | null>(null);
   const [commentError, setCommentError] = useState<string | null>(null);
   const [anchor, setAnchor] = useState<DraftAnchor | null>(null);
   const [draftBody, setDraftBody] = useState('');
   const [savingComment, setSavingComment] = useState(false);
-  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editing, setEditing] = useState<DiffComment | null>(null);
   const [editBody, setEditBody] = useState('');
   const [sendNote, setSendNote] = useState('');
   const [sending, setSending] = useState(false);
@@ -88,10 +90,10 @@ export function ChangesPanel({ task, changes, error, refresh }: { task: Task; ch
     let live = true;
     if (!isolated) { setComments([]); return; }
     void api.listDiffComments(task.id)
-      .then((res) => { if (live) { setComments(res.items); setCommentError(null); } })
-      .catch((e) => { if (live) setCommentError(asApiError(e).message); });
+      .then((res) => { if (live) { setComments(res.items); setReadError(null); } })
+      .catch((e) => { if (live) setReadError(asApiError(e).message); });
     return () => { live = false; };
-  }, [task.id, isolated, changes, diff?.patch, commentsRev]);
+  }, [task.id, isolated, changes, commentsRev]);
 
   const parsedLines = useMemo(() => (diff?.patch ? parseWorkspaceDiff(diff.patch) : []), [diff?.patch]);
 
@@ -137,6 +139,7 @@ export function ChangesPanel({ task, changes, error, refresh }: { task: Task; ch
     try {
       await api.createDiffComment(task.id, {
         filePath: anchor.filePath,
+        patchHash: anchor.patchHash,
         side: anchor.side,
         oldLine: anchor.oldLine,
         newLine: anchor.newLine,
@@ -157,12 +160,12 @@ export function ChangesPanel({ task, changes, error, refresh }: { task: Task; ch
   }
 
   async function saveEditComment(commentId: string) {
-    if (!editBody.trim() || savingComment) return;
+    if (!editing || !editBody.trim() || savingComment) return;
     setSavingComment(true);
     setCommentError(null);
     try {
-      await api.patchDiffComment(task.id, commentId, { body: editBody.trim() });
-      setEditingId(null);
+      await api.patchDiffComment(task.id, commentId, { body: editBody.trim(), expectedUpdatedAt: editing.updatedAt });
+      setEditing(null);
       setEditBody('');
       setCommentsRev((n) => n + 1);
     } catch (e) {
@@ -175,17 +178,17 @@ export function ChangesPanel({ task, changes, error, refresh }: { task: Task; ch
   async function toggleResolve(c: DiffComment) {
     setCommentError(null);
     try {
-      await api.patchDiffComment(task.id, c.id, { status: c.status === 'resolved' ? 'draft' : 'resolved' });
+      await api.patchDiffComment(task.id, c.id, { status: c.status === 'resolved' ? 'draft' : 'resolved', expectedUpdatedAt: c.updatedAt });
       setCommentsRev((n) => n + 1);
     } catch (e) {
       setCommentError(formatApiError(e));
     }
   }
 
-  async function removeComment(commentId: string) {
+  async function removeComment(comment: DiffComment) {
     setCommentError(null);
     try {
-      await api.deleteDiffComment(task.id, commentId);
+      await api.deleteDiffComment(task.id, comment.id, comment.updatedAt);
       setCommentsRev((n) => n + 1);
     } catch (e) {
       setCommentError(formatApiError(e));
@@ -197,8 +200,11 @@ export function ChangesPanel({ task, changes, error, refresh }: { task: Task; ch
     setSending(true);
     setCommentError(null);
     try {
+      const selected = (includeOutdated || !activeDrafts.length ? draftComments : activeDrafts).slice(0, 50);
       const res = await api.sendDiffComments(task.id, {
         includeOutdated,
+        commentIds: selected.map(c => c.id),
+        expectedVersions: Object.fromEntries(selected.map(c => [c.id, c.updatedAt])),
         ...(sendNote.trim() ? { note: sendNote.trim() } : {}),
       });
       setSendNote('');
@@ -213,6 +219,7 @@ export function ChangesPanel({ task, changes, error, refresh }: { task: Task; ch
         setNeedOutdatedConfirm(true);
       }
       setCommentError(err.message);
+      setCommentsRev(n => n + 1);
     } finally {
       setSending(false);
     }
@@ -227,14 +234,15 @@ export function ChangesPanel({ task, changes, error, refresh }: { task: Task; ch
       oldLine: line.oldLine,
       newLine: line.newLine,
       lineKind: line.kind,
-      lineText: line.text,
+      lineText: line.text.slice(0, 4000),
+      patchHash: diff?.patchHash,
     });
-    setDraftBody('');
+    if (anchor?.filePath !== selected) setDraftBody('');
     setCommentError(null);
   }
 
   function renderCommentCard(c: DiffComment, showFile = false) {
-    const isEditing = editingId === c.id;
+    const isEditing = editing?.id === c.id;
     const lineRef = c.side === 'new' ? `新行 ${c.newLine}` : `原行 ${c.oldLine}`;
     return <div key={c.id} className={'diff-comment-card' + (c.outdated ? ' is-outdated' : '') + (c.status === 'resolved' ? ' is-resolved' : '')}>
       <div className="diff-comment-meta">
@@ -244,9 +252,9 @@ export function ChangesPanel({ task, changes, error, refresh }: { task: Task; ch
         {c.outdated ? <span className="diff-comment-badge is-stale" role="status">文件已变更，原行位置可能已偏移</span> : null}
         <span className="grow" />
         {!finished && !isEditing ? <>
-          <button type="button" className="btn ghost sm" onClick={() => { setEditingId(c.id); setEditBody(c.body); }}>编辑</button>
+          <button type="button" className="btn ghost sm" onClick={() => { setEditing(c); setEditBody(c.body); }}>编辑</button>
           <button type="button" className="btn ghost sm" onClick={() => void toggleResolve(c)}>{c.status === 'resolved' ? '重新打开' : '已解决'}</button>
-          <button type="button" className="btn ghost sm" onClick={() => void removeComment(c.id)}>删除</button>
+          <button type="button" className="btn ghost sm" onClick={() => void removeComment(c)}>删除</button>
         </> : null}
       </div>
       {c.outdated && c.outdatedReason ? <p className="diff-comment-stale-note">{c.outdatedReason}</p> : null}
@@ -254,7 +262,7 @@ export function ChangesPanel({ task, changes, error, refresh }: { task: Task; ch
       {isEditing ? <div className="diff-comment-edit">
         <textarea rows={2} maxLength={4000} value={editBody} onChange={e => setEditBody(e.target.value)} aria-label="编辑改动意见" />
         <div className="diff-comment-actions">
-          <button type="button" className="btn sm" onClick={() => { setEditingId(null); setEditBody(''); }}>取消</button>
+          <button type="button" className="btn sm" onClick={() => { setEditing(null); setEditBody(''); }}>取消</button>
           <button type="button" className="btn primary sm" disabled={savingComment || !editBody.trim()} onClick={() => void saveEditComment(c.id)}>保存修改</button>
         </div>
       </div> : <p className="diff-comment-body">{c.body}</p>}
@@ -268,7 +276,7 @@ export function ChangesPanel({ task, changes, error, refresh }: { task: Task; ch
     <div className="changes-heading"><strong>相对 {task.workspace?.kind === 'copy' ? '任务开始前' : task.workspace?.baseBranch ?? '任务基准'} 的全部改动</strong><span><b className="stat-add">+{changes?.added ?? '—'}</b> <b className="stat-del">−{changes?.removed ?? '—'}</b></span><button type="button" className="btn ghost sm" onClick={refresh}>刷新</button></div>
     {task.workspace?.kind === 'copy' ? <p className="d-note changes-note">截至最新快照；每轮结束或还原文件后更新。</p> : null}
     {error ? <p className="changes-note" role="alert">改动读取失败：{error}</p> : null}
-    {commentError ? <p className="changes-note" role="alert">{commentError}</p> : null}
+    {commentError || readError ? <p className="changes-note" role="alert">{commentError || readError} <button type="button" className="btn ghost sm" onClick={() => { refresh(); setCommentsRev(n => n + 1); }}>重新读取改动和意见</button></p> : null}
 
     {!isRoomRoot && (draftComments.length > 0 || outdatedCount > 0) ? (
       <section className="diff-feedback-bar" aria-label="改动行意见汇总">
@@ -280,7 +288,7 @@ export function ChangesPanel({ task, changes, error, refresh }: { task: Task; ch
           </span>
           {draftComments.length > 0 ? (
             <button type="button" className="btn primary sm" disabled={sending || busy} onClick={() => void sendFeedback(false)}>
-              {sending ? '正在交回…' : `${sendLabel}（${activeDrafts.length || draftComments.length} 条）`}
+              {sending ? '正在交回…' : `${sendLabel}（${Math.min(50, activeDrafts.length || draftComments.length)} 条）`}
             </button>
           ) : null}
         </div>

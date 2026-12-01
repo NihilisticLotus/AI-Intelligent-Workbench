@@ -264,8 +264,11 @@ it('侧聊只读引用且单独持久化，不增加主任务事件、会话、�
   const s=gw.gw.services;
   const snapshot=()=>['events','sessions','task_memory','task_drafts','session_search_fts'].map(t=>s.db.get('SELECT count(*) AS n FROM '+t));
   const before=snapshot(),path='/tasks/'+root+'/side-chat';
+  const reads=vi.spyOn(s.db,'all');
   const r=await api('POST',path,{question:'侧聊专用问题',quote:'跳跃曲线'});
   expect(r.status,r.text).toBe(201);expect(r.json.answer).toContain('跳跃曲线');
+  const sideReads=reads.mock.calls.map(([sql])=>sql).filter(sql=>sql.includes('FROM side_threads'));
+  expect(sideReads).toHaveLength(1);expect(sideReads[0]).toMatch(/ORDER BY rowid DESC LIMIT 6/);
   expect((await api('GET',path)).json).toEqual([r.json]);expect(snapshot()).toEqual(before);
   expect((await api('POST',path,{question:'查看文件',file:'../外部文件'})).status).toBeGreaterThanOrEqual(400);
   expect((await api('GET',path)).json).toHaveLength(1);

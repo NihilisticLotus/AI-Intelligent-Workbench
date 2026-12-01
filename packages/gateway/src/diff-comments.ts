@@ -1,7 +1,8 @@
 // 工作副本 Diff 行级评审意见服务与跨岗位「待你决定」聚合：
 // - 设计借鉴 stablyai/orca @ 95a979a34d0d65be4a8237f9f090f337cf2bf886（MIT 许可）的 diff-comments 与 NeedsYou 思路，按 AI Console 架构独立实现。
 // - 严禁返回本机路径或密钥；所有回传修订严格复用原任务的 TaskService.prompt（保留岗位人设、模型、权限上限与工作副本隔离）。
-import { createHash } from 'node:crypto';
+import { wrapProvenance } from './security/provenance';
+import { hidePaths, redactorFor } from './long-memory';
 import {
   AttentionSummary,
   CreateDiffCommentBody,
@@ -11,7 +12,6 @@ import {
   SendDiffCommentsBody,
   SendDiffCommentsResult,
   type AttentionItem,
-  type Role,
 } from '@aic/protocol';
 import type { Services } from './services';
 import { Errors, newId, now } from './util';
@@ -41,10 +41,6 @@ interface ParsedPatchLine {
   text: string;
 }
 
-export function hashDiffPatch(patch: string): string {
-  return createHash('sha256').update(patch, 'utf8').digest('hex');
-}
-
 export function parsePatchLines(patch: string): ParsedPatchLine[] {
   const lines: ParsedPatchLine[] = [];
   let oldLine = 0;
@@ -71,26 +67,10 @@ export function parsePatchLines(patch: string): ParsedPatchLine[] {
   return lines;
 }
 
-export function evaluateCommentOutdated(
-  comment: Pick<DiffComment, 'side' | 'oldLine' | 'newLine' | 'lineText' | 'patchHash'>,
-  currentPatch: string | null,
-): { outdated: boolean; outdatedReason: string | null } {
-  if (currentPatch === null) {
-    return { outdated: true, outdatedReason: '该文件当前已无文本改动（可能已修订或还原）' };
-  }
-  if (hashDiffPatch(currentPatch) === comment.patchHash) {
-    return { outdated: false, outdatedReason: null };
-  }
-  const lines = parsePatchLines(currentPatch);
-  const match = lines.find((line) =>
-    comment.side === 'new'
-      ? line.newLine === comment.newLine && line.newLine !== null
-      : line.oldLine === comment.oldLine && line.oldLine !== null,
-  );
-  if (match && match.text === comment.lineText) {
-    return { outdated: true, outdatedReason: '文件其他位置已再次变更，请核对原意见是否仍适用' };
-  }
-  return { outdated: true, outdatedReason: '文件已变更，原行位置或内容已发生变化' };
+function freshness(comment: DiffComment, patchHash?: string) {
+  if (!patchHash) return { outdated: true, outdatedReason: '该文件当前已无可批注的文本差异，或任务已经结束' };
+  if (patchHash === comment.patchHash) return { outdated: false, outdatedReason: null };
+  return { outdated: true, outdatedReason: '文件已变更，请核对原行位置与内容' };
 }
 
 /** 将多条行级意见整理为确定性、引用安全的中文修订提示，供交回原岗位执行。 */
@@ -98,15 +78,18 @@ export function formatDiffFeedbackPrompt(comments: readonly DiffComment[], note?
   const blocks = comments.map((c, idx) => {
     const loc = c.side === 'new'
       ? `新文件第 ${c.newLine} 行`
-      : `原文件第 ${c.oldLine} 行（已删除）`;
+      : `原文件第 ${c.oldLine} 行`;
     const kindLabel = c.lineKind === 'add' ? '新增行' : c.lineKind === 'remove' ? '删除行' : '上下文行';
     const snippet = c.lineText.replace(/\r?\n/g, ' ').slice(0, 300);
     const staleTag = c.outdated ? '\n提示：该文件此后有变动，请先核对最新代码再定位修改。' : '';
     return [
-      `${idx + 1}. 文件：${c.filePath}`,
-      `   位置：${loc}（${kindLabel}）`,
-      ...(snippet ? [`   参考行内容：\`${snippet.replace(/`/g, "'")}\``] : []),
-      `   修改意见：${c.body}${staleTag}`,
+      `${idx + 1}. 改动位置`,
+      wrapProvenance('external_data', '工作副本差异', [
+        `文件：${c.filePath}`,
+        `位置：${loc}（${kindLabel}）`,
+        ...(snippet ? [`参考行内容：\`${snippet.replace(/`/g, "'")}\``] : []),
+      ].join('\n')),
+      wrapProvenance('producer', '制作人行级意见', c.body) + staleTag,
     ].join('\n');
   });
   return [
@@ -152,35 +135,19 @@ export class DiffComments {
     return row;
   }
 
-  private async livePatches(taskId: string, filePaths: readonly string[]): Promise<Map<string, string | null>> {
-    const patches = new Map<string, string | null>();
-    if (!filePaths.length) return patches;
+  private requireOpen(taskId: string) {
+    if (['merged', 'discarded'].includes(this.s.tasks.get(taskId).status)) {
+      throw Errors.invalidState('任务已结束，不能再更改意见');
+    }
+  }
+
+  private async livePatches(taskId: string, paths: readonly string[]) {
+    if (!paths.length) return new Map<string, string | undefined>();
     const task = this.s.tasks.get(taskId);
-    if (!['worktree', 'copy'].includes(task.workspace?.kind ?? '') || task.workspace?.state !== 'ready') {
-      for (const fp of filePaths) patches.set(fp, null);
-      return patches;
+    if (['merged', 'discarded'].includes(task.status) || task.workspace?.state !== 'ready') {
+      return new Map<string, string | undefined>();
     }
-    const unique = [...new Set(filePaths)];
-    let changedSet: Set<string> | null = null;
-    try {
-      const summary = await this.s.tasks.workspaceOperation(taskId, (m) => m.diff(taskId));
-      changedSet = new Set(summary.files.map((f) => f.path));
-    } catch {
-      changedSet = null;
-    }
-    for (const fp of unique) {
-      if (changedSet && !changedSet.has(fp)) {
-        patches.set(fp, null);
-        continue;
-      }
-      try {
-        const fileDiff = await this.s.tasks.workspaceOperation(taskId, (m) => m.fileDiff(taskId, fp));
-        patches.set(fp, fileDiff.patch);
-      } catch {
-        patches.set(fp, null);
-      }
-    }
-    return patches;
+    return this.s.tasks.workspaceOperation(taskId, manager => manager.fileDiffs(taskId, paths, diff => diff.patchHash));
   }
 
   async list(taskId: string, filePath?: string) {
@@ -197,10 +164,11 @@ export class DiffComments {
       );
     const comments = rows.map(rowToComment);
     const patches = await this.livePatches(taskId, comments.map((c) => c.filePath));
-    const enriched = comments.map((comment) => {
-      const state = evaluateCommentOutdated(comment, patches.get(comment.filePath) ?? null);
-      return { ...comment, ...state };
-    });
+    const redact = await redactorFor(this.s.secrets, comments.map(c => c.lineText).join('\n'));
+    const enriched = comments.map(comment => ({
+      ...comment, lineText: redact.text(comment.lineText, comment.filePath),
+      ...freshness(comment, patches.get(comment.filePath)),
+    }));
     return DiffCommentList.parse({ items: enriched });
   }
 
@@ -220,12 +188,16 @@ export class DiffComments {
         ? line.newLine === input.newLine && line.newLine !== null
         : line.oldLine === input.oldLine && line.oldLine !== null,
     );
-    if (!matchedLine) {
-      throw Errors.conflict('该行已不在当前差异中，请刷新差异后重新选择改动行');
+    if (!matchedLine || matchedLine.kind !== input.lineKind
+        || input.patchHash !== undefined && input.patchHash !== diff.patchHash
+        || input.lineText !== undefined && input.lineText !== matchedLine.text.slice(0, 4000)) {
+      throw Errors.conflict('这段差异已经变化，请刷新后重新选择改动行');
     }
+    const redact = await redactorFor(this.s.secrets, matchedLine.text);
+    const excerpt = redact.text(matchedLine.text, diff.file.path).slice(0, 4000);
+    this.requireOpen(taskId);
     const t = now();
     const id = newId('dc');
-    const patchHash = hashDiffPatch(diff.patch);
     this.s.db.run(
       `INSERT INTO diff_comments
        (id, task_id, file_path, side, old_line, new_line, line_kind, line_text, patch_hash, body, status, sent_at, sent_message_id, created_at, updated_at)
@@ -237,8 +209,8 @@ export class DiffComments {
       matchedLine.oldLine,
       matchedLine.newLine,
       matchedLine.kind,
-      matchedLine.text.slice(0, 4000),
-      patchHash,
+      excerpt,
+      diff.patchHash!,
       input.body,
       t,
       t,
@@ -252,12 +224,16 @@ export class DiffComments {
 
   async patch(taskId: string, commentId: string, raw: PatchDiffCommentBody) {
     const input = PatchDiffCommentBody.parse(raw);
+    this.requireOpen(taskId);
     const existing = this.getRow(taskId, commentId);
+    if (input.expectedUpdatedAt !== undefined && input.expectedUpdatedAt !== existing.updated_at) {
+      throw Errors.conflict('这条意见已在其他页面更改，请刷新后核对');
+    }
     const nextBody = input.body ?? existing.body;
     // 编辑正文时若原意见曾已发送，重置为 draft 方便重新交回修订
     const nextStatus = input.status ?? (input.body !== undefined && existing.status === 'sent' ? 'draft' : existing.status);
-    const clearSent = input.body !== undefined && existing.status === 'sent';
-    const t = now();
+    const clearSent = nextStatus === 'draft';
+    const t = Math.max(now(), existing.updated_at + 1);
     this.s.db.run(
       `UPDATE diff_comments
        SET body = ?, status = ?, sent_at = ?, sent_message_id = ?, updated_at = ?
@@ -274,12 +250,15 @@ export class DiffComments {
     const patches = await this.livePatches(taskId, [updated.filePath]);
     return DiffComment.parse({
       ...updated,
-      ...evaluateCommentOutdated(updated, patches.get(updated.filePath) ?? null),
+      lineText: (await redactorFor(this.s.secrets, updated.lineText)).text(updated.lineText, updated.filePath),
+      ...freshness(updated, patches.get(updated.filePath)),
     });
   }
 
-  remove(taskId: string, commentId: string) {
-    this.getRow(taskId, commentId);
+  remove(taskId: string, commentId: string, expectedUpdatedAt?: number) {
+    this.requireOpen(taskId);
+    const row = this.getRow(taskId, commentId);
+    if (expectedUpdatedAt !== undefined && expectedUpdatedAt !== row.updated_at) throw Errors.conflict('这条意见已在其他页面更改，请刷新后核对');
     this.s.db.run('DELETE FROM diff_comments WHERE id = ? AND task_id = ?', commentId, taskId);
     return { ok: true };
   }
@@ -302,6 +281,9 @@ export class DiffComments {
       throw Errors.badRequest('当前没有待发送的改动意见');
     }
 
+    if (selected.some(c => c.status !== 'draft' || input.expectedVersions && input.expectedVersions[c.id] !== c.updatedAt)) {
+      throw Errors.conflict('所选意见已在其他页面更改或发送，请刷新后核对');
+    }
     const skippedOutdatedIds = selected.filter((c) => c.outdated && !input.includeOutdated).map((c) => c.id);
     const toSend = selected.filter((c) => !c.outdated || input.includeOutdated);
 
@@ -310,21 +292,20 @@ export class DiffComments {
     }
 
     const promptText = formatDiffFeedbackPrompt(toSend, input.note);
-    const result = await this.s.tasks.prompt(taskId, promptText);
-    const t = now();
-    const sentIds = toSend.map((c) => c.id);
-    this.s.db.tx(() => {
-      for (const id of sentIds) {
-        this.s.db.run(
-          "UPDATE diff_comments SET status = 'sent', sent_at = ?, sent_message_id = ?, updated_at = ? WHERE id = ? AND task_id = ?",
-          t,
-          result.messageId,
-          t,
-          id,
-          taskId,
+    const sentIds = toSend.map(c => c.id);
+    // 回执与 message.user 在同一事务提交；比较读取时的版本后才允许启动任务。
+    const receipt = (messageId: string) => {
+      const t = now();
+      for (const comment of toSend) {
+        const update = this.s.db.run(
+          `UPDATE diff_comments SET status = 'sent', sent_at = ?, sent_message_id = ?, updated_at = MAX(?, updated_at + 1)
+           WHERE id = ? AND task_id = ? AND status = 'draft' AND updated_at = ?`,
+          t, messageId, t, comment.id, taskId, comment.updatedAt,
         );
+        if (!update.changes) throw Errors.conflict('所选意见已在其他页面更改，请刷新后核对');
       }
-    });
+    };
+    const result = await this.s.tasks.prompt(taskId, promptText, [], undefined, {}, undefined, undefined, 'manual', false, receipt);
     return SendDiffCommentsResult.parse({
       taskId,
       messageId: result.messageId,
@@ -335,89 +316,38 @@ export class DiffComments {
 }
 
 /** 聚合全局「待你决定」项：审批优先，其次待制作人拍板的讨论室请示（不暴露任何本机路径或密钥）。 */
-export function buildAttentionSummary(s: Services) {
-  const roleNameOf = (taskId: string, explicitRoleId?: string | null): string | null => {
-    const row = s.db.get<{ role_id: string | null; role_config: string | null }>(
-      'SELECT role_id, role_config FROM tasks WHERE id = ?',
-      taskId,
-    );
-    const targetRoleId = explicitRoleId ?? row?.role_id;
-    if (targetRoleId) {
-      const live = s.db.get<{ config: string }>('SELECT config FROM roles WHERE id = ?', targetRoleId);
-      if (live) {
-        try { return (JSON.parse(live.config) as Pick<Role, 'name'>).name ?? null; } catch { /* ignore */ }
-      }
-    }
-    if (row?.role_config) {
-      try { return (JSON.parse(row.role_config) as Pick<Role, 'name'>).name ?? null; } catch { /* ignore */ }
-    }
-    return null;
-  };
-
-  const items: AttentionItem[] = [];
-  const pendingApprovals = s.tasks.listApprovals('pending');
-  for (const a of pendingApprovals) {
-    let taskTitle = '任务';
-    let roomId: string | null = null;
-    try {
-      const t = s.tasks.get(a.taskId);
-      taskTitle = t.title;
-      roomId = t.roomId ?? null;
-    } catch { /* 任务可能刚被删 */ }
-    items.push({
-      id: 'approval:' + a.id,
-      kind: 'approval',
-      taskId: a.taskId,
-      roomId,
-      approvalId: a.id,
-      roleName: roleNameOf(a.taskId),
-      taskTitle,
-      summary: a.title,
-      createdAt: a.createdAt,
-    });
-  }
-
-  // 读取所有最近一轮处于 paused 且最新发言为 question 的讨论室（尚未开启新轮次）
-  const roomRows = s.db.all<{
-    room_id: string;
-    round_id: string;
-    state: string;
-    note: string;
-    posts: string;
-    title: string;
-    updated_at: number;
-  }>(`
-    SELECT rr.room_id, rr.id AS round_id, rr.state, rr.note, rr.posts, t.title, t.updated_at
-    FROM room_rounds rr
-    JOIN tasks t ON t.id = rr.room_id
-    WHERE rr.rowid = (SELECT MAX(r2.rowid) FROM room_rounds r2 WHERE r2.room_id = rr.room_id)
-      AND rr.state = 'paused'
-    ORDER BY t.updated_at DESC
+export async function buildAttentionSummary(s: Services) {
+  const approvals = s.db.all<AttentionItem>(`
+    SELECT 'approval:' || a.id AS id, 'approval' AS kind, a.task_id AS taskId,
+      COALESCE(room.task_id, rr.room_id) AS roomId, a.id AS approvalId,
+      COALESCE(json_extract(role.config,'$.name'), json_extract(t.role_config,'$.name')) AS roleName,
+      t.title AS taskTitle, json_extract(a.request_json,'$.title') AS summary, a.created_at AS createdAt
+    FROM approvals a JOIN tasks t ON t.id=a.task_id LEFT JOIN roles role ON role.id=t.role_id
+    LEFT JOIN rooms room ON room.task_id=t.id LEFT JOIN task_links link ON link.task_id=t.id
+    LEFT JOIN room_rounds rr ON rr.id=link.round_id
+    WHERE a.status='pending' ORDER BY a.created_at, a.rowid
   `);
-
-  let questionCount = 0;
-  for (const r of roomRows) {
-    let posts: Array<{ roleId: string; text: string; kind: string }> = [];
-    try { posts = JSON.parse(r.posts) as typeof posts; } catch { continue; }
-    const last = posts.at(-1);
-    if (!last || last.kind !== 'question') continue;
-    questionCount++;
-    items.push({
-      id: 'room_question:' + r.round_id,
-      kind: 'room_question',
-      taskId: r.room_id,
-      roomId: r.room_id,
-      approvalId: null,
-      roleName: roleNameOf(r.room_id, last.roleId),
-      taskTitle: r.title,
-      summary: (r.note || last.text).replace(/^岗位需要制作人决定：/, '').slice(0, 200),
-      createdAt: r.updated_at,
-    });
-  }
-
+  const questions = s.db.all<AttentionItem>(`
+    SELECT 'room_question:' || rr.id AS id, 'room_question' AS kind, t.id AS taskId, t.id AS roomId,
+      NULL AS approvalId, COALESCE(json_extract(role.config,'$.name'), member.value ->> '$.name') AS roleName,
+      t.title AS taskTitle, COALESCE(NULLIF(rr.note,''),json_extract(rr.posts,'$[#-1].text')) AS summary,
+      t.updated_at AS createdAt
+    FROM rooms r JOIN tasks t ON t.id=r.task_id
+    JOIN room_rounds rr ON rr.rowid=(SELECT MAX(x.rowid) FROM room_rounds x WHERE x.room_id=r.task_id)
+    LEFT JOIN roles role ON role.id=json_extract(rr.posts,'$[#-1].roleId')
+    LEFT JOIN json_each(r.members) member ON member.value ->> '$.id'=json_extract(rr.posts,'$[#-1].roleId')
+    LEFT JOIN workspace_operations op ON op.task_id=t.id
+    WHERE rr.state='paused' AND json_extract(rr.posts,'$[#-1].kind')='question'
+      AND t.status NOT IN ('merged','discarded')
+      AND COALESCE(json_extract(op.record_json,'$.state'),'') NOT IN ('applied','merged','rolled_back','discarded')
+    ORDER BY t.updated_at DESC, rr.rowid DESC
+  `);
+  const items = [...approvals, ...questions];
+  const redact = await redactorFor(s.secrets, items.map(i => [i.roleName, i.taskTitle, i.summary].join('\n')).join('\n'));
+  const clean = (text: string) => hidePaths(redact.text(text));
   return AttentionSummary.parse({
-    items,
-    approvalCount: pendingApprovals.length,
-    questionCount,
+    items: items.map(i => ({ ...i, roleName: i.roleName && clean(i.roleName), taskTitle: clean(i.taskTitle),
+      summary: clean(i.summary.replace(/^岗位需要制作人决定：/, '')).slice(0, 200) })),
+    approvalCount: approvals.length, questionCount: questions.length,
   });
 }

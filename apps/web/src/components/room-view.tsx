@@ -69,10 +69,10 @@ export function RoomView(props:ComponentProps<typeof Composer>) {
     </article>)}
     {Object.values(approvals).filter(a=>a.status==='pending'&&tasks[a.taskId]?.roomId===id).map(a=><ApprovalCard key={a.id} task={tasks[a.taskId]!} approval={a} resolvedInLog={null}/>)}
     {error&&<p role="alert">{error} <button className="btn" onClick={()=>reload(n=>n+1)}>重试</button></p>}
-  </div><div className="room-options"><label>发言规则 <select value={mode} onChange={e=>setMode(e.target.value as RoomTurn['mode'])}>
+  </div><div className="room-options">{remote&&<p className="hint">发言规则和新一轮讨论请在电脑上设置。</p>}<label>发言规则 <select disabled={remote} value={mode} onChange={e=>setMode(e.target.value as RoomTurn['mode'])}>
     <option value="lead">主理人统筹</option><option value="mention">点名发言</option><option value="review">全员依次会审</option></select></label>
-    {mode==='mention'&&<label>点名 <select value={target||room?.leadId||''} onChange={e=>setTarget(e.target.value)}>{room?.members.map(m=><option value={m.id} key={m.id}>@{m.name}</option>)}</select></label>}
-    {mode==='lead'&&<label><input type="checkbox" checked={split} onChange={e=>setSplit(e.target.checked)}/> 主理人拆单</label>}
+    {mode==='mention'&&<label>点名 <select disabled={remote} value={target||room?.leadId||''} onChange={e=>setTarget(e.target.value)}>{room?.members.map(m=><option value={m.id} key={m.id}>@{m.name}</option>)}</select></label>}
+    {mode==='lead'&&<label><input type="checkbox" disabled={remote} checked={split} onChange={e=>setSplit(e.target.checked)}/> 主理人拆单</label>}
     {running&&<button className="btn" disabled={remote} onClick={()=>void api.request('POST',path+'/stop').then(()=>reload(n=>n+1)).catch(e=>setError(formatApiError(e)))}>停止讨论</button>}
   </div><Composer key={id} {...props} roomBlocked={!room||running||remote} sendRoom={async text=>{
     const r=await api.request('POST',path,{parse:Room,body:{text,mode,split:mode==='lead'&&split,...(mode==='mention'?{targetId:target||room?.leadId}:{})}});

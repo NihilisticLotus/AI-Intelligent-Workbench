@@ -84,6 +84,7 @@ class RoomRound {
   private results=new Set<string>();
   private stalled=0;
   private posts:Post[]=[];
+  private questionNotice?:string;
   constructor(private s:Services,private room:Room,private input:RoomTurn) {
     this.tasks.add(room.taskId);
     s.db.run("INSERT INTO room_rounds(id,room_id,text,mode,state) VALUES(?,?,?,?,'running')",this.id,room.taskId,input.text,input.mode);
@@ -131,12 +132,7 @@ class RoomRound {
     if (questionText) {
       this.s.tasks.roomStatus(taskId,'paused');
       const roleName=this.room.members.find(m=>m.id===roleId)?.name??'岗位';
-      this.s.events.append({
-        type:'session.notice',
-        taskId:this.room.taskId,
-        sessionId:null,
-        data:{level:'warn',text:`待你决定：${roleName} 请示 — ${questionText.slice(0,200)}`},
-      });
+      this.questionNotice=`待你决定：${roleName} 请示 — ${questionText.slice(0,200)}`;
       throw Errors.invalidState('岗位需要制作人决定：'+questionText);
     }
     // 固定名单会审与最终汇总有明确终点；只有自动拆出的工作计入无进展熔断。
@@ -252,8 +248,13 @@ class RoomRound {
       if (this.stopped) for (const id of this.tasks) {
         if (id!==taskId && ['waiting','draft'].includes(this.s.tasks.get(id).status)) this.s.tasks.roomStatus(id,'paused');
       }
-      this.s.tasks.roomStatus(taskId,this.stopped?'paused':'review');
-      if (this.stopped) this.s.db.run('UPDATE room_rounds SET state=?,note=? WHERE id=?',this.stopped.state,this.stopped.note,this.id);
+      this.s.db.tx(() => {
+        if (this.stopped) this.s.db.run('UPDATE room_rounds SET state=?,note=? WHERE id=?',this.stopped.state,this.stopped.note,this.id);
+        this.s.tasks.roomStatus(taskId,this.stopped?'paused':'review');
+        if (this.stopped?.state==='paused' && this.questionNotice) {
+          this.s.events.append({type:'session.notice',taskId,sessionId:null,data:{level:'warn',text:this.questionNotice}});
+        }
+      });
     }
   }
 }

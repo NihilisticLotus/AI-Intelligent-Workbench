@@ -3,6 +3,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import { ErrorCode, WS_SUBPROTOCOL } from '@aic/protocol';
+import { createApp } from '../src/http/app';
 import { DEV_CODE_FILE } from '../src/server';
 import { startGw, WsClient, type TestGw } from './helpers';
 
@@ -257,4 +258,21 @@ describe('开发模式（AIC_DEV=1）', () => {
       expect((await t2.api('POST', '/pairing/complete', { body: { code: 'devpair2026', deviceName: 'x', tokenDelivery: 'bearer' } })).status).toBe(400);
     } finally { delete process.env.AIC_DEV_PAIR_CODE; await t2.stop(); }
   });
+});
+
+it('逐个登记的 REST 路由均先校验 Host、Origin，业务入口再校验设备身份', async () => {
+  const app = createApp(t.gw.services, { webDist: t.dataDir });
+  const routes = app.routes.filter(r => r.path.startsWith('/api/v1/') && r.method !== 'ALL' && !r.path.endsWith('/*'));
+  expect(routes.length).toBeGreaterThan(100);
+  const bootstrap = new Set(['/api/v1/pairing/start', '/api/v1/pairing/complete', '/api/v1/pairing/requests/:id']);
+  for (const { path, method } of routes) {
+    const url = path.replace(/:[\w]+/g, 'fixture');
+    const local = '127.0.0.1:' + t.port;
+    const request = (host: string, origin: string) => app.request(url, { method, headers: { host, origin } });
+    expect((await request('fixture.invalid', 'http://' + local)).status, method + ' ' + path).toBe(403);
+    expect((await request(local, 'http://fixture.invalid')).status, method + ' ' + path).toBe(403);
+    if (!bootstrap.has(path) && !path.startsWith('/api/v1/internal/')) {
+      expect((await request(local, 'http://' + local)).status, method + ' ' + path).toBe(401);
+    }
+  }
 });

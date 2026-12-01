@@ -47,7 +47,8 @@ export const CreateDiffCommentBody = z.object({
   oldLine: lineNo.nullable(),
   newLine: lineNo.nullable(),
   lineKind: DiffCommentLineKind,
-  lineText: z.string().max(4000).default(''),
+  lineText: z.string().max(4000).optional(),
+  patchHash: z.string().regex(/^[0-9a-f]{64}$/).optional(),
   body: z.string().trim().min(1, '请填写修改意见').max(4000),
 }).strict().refine(
   (v) => (v.side === 'new' ? v.newLine !== null : v.oldLine !== null),
@@ -55,7 +56,10 @@ export const CreateDiffCommentBody = z.object({
 );
 export type CreateDiffCommentBody = z.infer<typeof CreateDiffCommentBody>;
 
+export const DiffCommentVersionQuery = z.object({ expectedUpdatedAt: z.coerce.number().int().nonnegative().optional() });
+
 export const PatchDiffCommentBody = z.object({
+  expectedUpdatedAt: ts.optional(),
   body: z.string().trim().min(1).max(4000).optional(),
   status: z.enum(['draft', 'resolved']).optional(),
 }).strict().refine(
@@ -65,7 +69,8 @@ export const PatchDiffCommentBody = z.object({
 export type PatchDiffCommentBody = z.infer<typeof PatchDiffCommentBody>;
 
 export const SendDiffCommentsBody = z.object({
-  commentIds: z.array(id).min(1).max(50).optional(),
+  commentIds: z.array(id).min(1).max(50).refine(ids => new Set(ids).size === ids.length, '请勿重复选择同一条意见').optional(),
+  expectedVersions: z.record(id, ts).optional(),
   includeOutdated: z.boolean().default(false),
   note: z.string().trim().max(4000).optional(),
 }).strict();

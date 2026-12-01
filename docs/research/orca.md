@@ -94,3 +94,7 @@ GitHub 比较结果为 ahead 190、behind 0。以下是影响本产品选择的�
 | `src/main/native-chat/agent-session-journal/journal-domain-history-page.ts` 分页，长 Diff 视口复用见上 | `events.ts` 先入库后通知，`ws.ts` 按 lastSeq 补发，`tasks.ts` 启动恢复。长会审恢复阅读位置 | A/B 度量首屏行数、分页与焦点；重启只恢复现场，收费/写入回合不自动重发。中；跨主机恢复、原生 App 与外部 PR/Linear 留第三阶段 |
 
 分批验收见[计划 §9](../plans/phase-2.md)。历史结果见[第一批验收](../acceptance/orca-batch-1.md)。
+
+### 二轮取证补记
+
+已在仓库外以 Git fetch 取得固定提交。其完整 Git 文件清单共 38,105 项；将本次阅读的 28 个源码文件与 LICENSE 逐一核对 blob 哈希，按这 29 个路径稀疏检出，HEAD 与固定 SHA 一致，外部工作树干净。第一轮表格中的“缺口”描述的是 `e91cfd9`，第一批交付状态以 `48af28a` 及[历史验收补记](../acceptance/orca-batch-1.md)为准。

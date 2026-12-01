@@ -418,8 +418,8 @@ export class HttpClient {
   patchDiffComment(taskId: string, commentId: string, body: PatchDiffCommentBody) {
     return this.request('PATCH', `/tasks/${encodeURIComponent(taskId)}/diff-comments/${encodeURIComponent(commentId)}`, { body, parse: DiffComment });
   }
-  deleteDiffComment(taskId: string, commentId: string) {
-    return this.request('DELETE', `/tasks/${encodeURIComponent(taskId)}/diff-comments/${encodeURIComponent(commentId)}`, { parse: oneOf(OkResult) });
+  deleteDiffComment(taskId: string, commentId: string, expectedUpdatedAt?: number) {
+    return this.request('DELETE', `/tasks/${encodeURIComponent(taskId)}/diff-comments/${encodeURIComponent(commentId)}`, { query: { expectedUpdatedAt }, parse: oneOf(OkResult) });
   }
   sendDiffComments(taskId: string, body: SendDiffCommentsBody = { includeOutdated: false }) {
     return this.request('POST', `/tasks/${encodeURIComponent(taskId)}/diff-comments/send`, { body, parse: SendDiffCommentsResult });

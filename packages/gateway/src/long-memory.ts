@@ -24,7 +24,7 @@ export function safeInstructions(text:string) {
 export async function redactorFor(secrets:SecretService|undefined,text:string) {
   return new HandoffRedactor(await secrets?.forRedaction(text) ?? []);
 }
-function hidePaths(text:string) {
+export function hidePaths(text:string) {
   return text.replace(/(?:file:\/\/\/|[a-z]:[\\/]|\\\\|~[\\/]|(?<!\w)\/(?!\/))[^\r\n，。；<>]*/gi,'（已隐藏路径）');
 }
 type Revision = {id:number;entryId:string;title:string;action:string;at:number;before_json:string|null;undo_of:number|null};

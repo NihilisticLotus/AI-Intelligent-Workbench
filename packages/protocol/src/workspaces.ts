@@ -43,7 +43,7 @@ export const WorkspaceChange = z.object({
 export type WorkspaceChange = z.infer<typeof WorkspaceChange>;
 export const WorkspaceChanges = z.object({ files: z.array(WorkspaceChange), added: z.number(), removed: z.number(), revision: z.string().optional() });
 export type WorkspaceChanges = z.infer<typeof WorkspaceChanges>;
-export const WorkspaceFileDiff = z.object({ file: WorkspaceChange, patch: z.string().nullable() });
+export const WorkspaceFileDiff = z.object({ file: WorkspaceChange, patch: z.string().nullable(), patchHash: z.string().optional() });
 export type WorkspaceFileDiff = z.infer<typeof WorkspaceFileDiff>;
 
 export const RestoreWorkspaceFileBody = z.object({ path: z.string().min(1).max(4096) }).strict();

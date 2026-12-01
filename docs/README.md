@@ -6,8 +6,8 @@
 
 | 文档 | 说明 |
 |---|---|
-| [design/design.md](design/design.md) | 架构设计 v0.4.78：讨论室委派、权限继承与侧聊隔离；岗位、冻结记忆、受控技能提炼与团队模板；1.7 手机真机闭环及远程拒绝文案/副本报错分类修复；第二阶段 2.4 能力中心（下）技能库；2.3 / 2.3-R MCP 工具管家；2.2 监控告警与花费上限阀门；2.1 网络安全基线与防注入围栏 |
-| [design/ui-design.md](design/ui-design.md) | 界面设计 v0.3.59：讨论室、子岗位请示与侧聊草稿；岗位抽屉、记忆面板、技能草稿审核与团队预览；项目设置与工作区远程拒绝就近红框与浮窗提示；能力中心 MCP 与技能包双标签及任务右侧连接开关；2.2 监控页；2.1 安全防护状态卡片 |
+| [design/design.md](design/design.md) | 架构设计 v0.4.79：讨论室委派、权限继承与侧聊隔离；岗位、冻结记忆、受控技能提炼与团队模板；1.7 手机真机闭环及远程拒绝文案/副本报错分类修复；第二阶段 2.4 能力中心（下）技能库；2.3 / 2.3-R MCP 工具管家；2.2 监控告警与花费上限阀门；2.1 网络安全基线与防注入围栏 |
+| [design/ui-design.md](design/ui-design.md) | 界面设计 v0.3.60：讨论室、子岗位请示与侧聊草稿；岗位抽屉、记忆面板、技能草稿审核与团队预览；项目设置与工作区远程拒绝就近红框与浮窗提示；能力中心 MCP 与技能包双标签及任务右侧连接开关；2.2 监控页；2.1 安全防护状态卡片 |
 | [prototype/index.html](prototype/index.html) | 可点击原型（双击打开）：工作台、看板、Agent、资产、生成、自动化、监控、能力 |
 
 ## 调研
@@ -26,7 +26,7 @@
 | [research/openmausbot-openmanus.md](research/openmausbot-openmanus.md) | 2026-11-26 | OpenMausBot 与 OpenManus 固定版本只读调研：9 维能力与安全核查、对照矩阵、取舍、Apache-2.0 借用边界及网络安全前置条件 |
 | [research/hermes-agent.md](research/hermes-agent.md) | 2026-11-29 | NousResearch/hermes-agent 只读调研与双轨集成规划：有界双层记忆与冻结快照、跨会话 SQLite FTS5 回查、双触发受控技能自进化闭环及可选 `hermes acp` 适配器边界 |
 | [research/reme.md](research/reme.md) | 2026-11-29 | AgentScope ReMe（Remember Me, Refine Me）只读调研与融合规划：`[[双链]]` 1 跳联想与可读镜像、四分类记忆（含踩坑与工具备忘）、压缩/交接前记忆抢救、效用瘦身及 2.7 每日复盘模板 |
-| [research/orca.md](research/orca.md) | 2026-12-01 | stablyai/orca（固定提交 `95a979a34d0d65be4a8237f9f090f337cf2bf886`，MIT）源码对照与制作人工作流移植评估：Diff 行级评审回传、多工作树看板增强、「待你决定」提醒聚合及后续批次排期 |
+| [research/orca.md](research/orca.md) | 2026-12-01 | stablyai/orca（固定提交 `95a979a34d0d65be4a8237f9f090f337cf2bf886`，MIT）第一批与二轮（`0a79abaa`）源码对照、增量和排期：Diff 行级评审回传、多工作树看板增强、「待你决定」提醒聚合及后续批次排期 |
 
 ## 计划
 

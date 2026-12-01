@@ -56,3 +56,41 @@
 | **Bot 定时巡检与外部触发器** | `src/main/automations/*`、`src/main/bots/*` | AI Console 已规划在 **第 2.7 步（定时日历 + 文件触发）** 与 **第 2.8 步（受限本地 Webhook）** | 按既定计划顺序在 **2.7 / 2.8** 推进，前置：2.5、2.6 完成（已就绪） |
 | **GitHub PR / Linear 同步与评审回流** | `src/main/github/*`、`src/cli/linear/*` | 依赖外部账号/OAuth 或 CLI 鉴权，超出本机单人制作人优先工作流 | 留待 **第三阶段或独立 MCP 插件**，可通过 2.3-R MCP 按需接入 |
 | **多主机 SSH / 云端 VM 与独立手机原生 App 推送** | `src/main/notifications/desktop-away-state.ts`、`mobile/` | `phase-2.md` §1.3 明确将原生手机 App、外网加密中转与远程容器划归第三阶段 | 留待 **第三阶段**，前置：当前局域网配对与审批体系已稳定 |
+
+## 4. 二轮源码复核（2026-12-01）
+
+对照 AI Console `48af28a`。源码取到仓库外临时目录，以 [0a79abaa5c568e41db84ef3fccd750d87573f8de](https://github.com/stablyai/orca/tree/0a79abaa5c568e41db84ef3fccd750d87573f8de) 固定内容与文件树交叉核对。根 LICENSE 为 MIT，Copyright (c) 2026 Lovecast Inc.。以下路径相对此提交，只借鉴机制。
+
+### 相对第一轮的增量
+
+GitHub 比较结果为 ahead 190、behind 0。以下是影响本产品选择的增量。[完整 190 笔提交](https://github.com/stablyai/orca/compare/95a979a34d0d65be4a8237f9f090f337cf2bf886...0a79abaa5c568e41db84ef3fccd750d87573f8de)
+
+| 上游增量 | 对工作台的启示 |
+|---|---|
+| `cb402edd` 只注销目标 worktree；`5f7bf65b`、`17e37f45` 收紧 Windows 进程树回收 | 回收前复查对象身份及在用状态 |
+| `13828743` 从 journal 恢复关闭的聊天；`bf94aa53` 补历史时保留阅读位置；`0e2a30ce` 减少 journal 读写 | 恢复视图、游标与恢复执行分别验收 |
+| `aa629d00` 夜间整理限制并发并错峰；`61ba9bee` 校验后续唤醒条件；`8e2fc876` 标记停滞 worker | 2.7 账本应解释漏跑与停滞 |
+| `31152069` 手机重连续订；`6bc009d1` 待决定浮层定位；`a58ac8d4` 在线撤回 MCP 授权 | 按设备、待办 ID、任务实际授权核对恢复 |
+| `b130676b` 改动列表与树切换；`64564879` 从 diff 打开已改的 HTML/Markdown | 生成网页的预览须等 2.9 隔离能力 |
+
+### 候选机制与决策
+
+后续批次共用设备令牌、Host/Origin 和 `/api/v1`。网页只给项目/任务 ID 与相对文件名。管理动作沿用本机限制，远程危险操作沿用电脑确认。所有自动触发均受队列、岗位上限、工具/技能交集、花费阀门及审批约束。
+
+| Orca 源码与机制 | 现有入口、制作人收益 | 约束、成本与落点 |
+|---|---|---|
+| `src/renderer/src/components/diff-comments/diff-comment-line-range.ts` 将正反选规范成区间，`diff-comment-range-drag.ts` 跟踪拖动 | `ChangesPanel.tsx` 与协议只有单行锚；一次评完整段平衡公式 | 同侧同片段，限制长度；手机点起止行；旧记录按单行读取。中，强烈建议 A |
+| `src/main/github/client/update/pr-file-viewed.ts` 写 PR 文件已阅，校验请求预算 | `ChangesPanel` 只记批注状态；隔日可看哪些文件尚欠审阅 | 本地按任务、相对路径与 patch 指纹记已阅；复改重开，已阅与同意合并独立。低，强烈建议 A |
+| `src/shared/file-review/diff-comment-mutation.ts` 核对送达快照，`diff-comments-format.ts` 整理引文 | `diff-comments.ts` 已有原行/消息 ID，缺整版历史。可对照修订是否回应意见 | A 先比较旧引文与当前锚，显式复制脱敏意见；全量历史 patch 须定容量和保留期。低至中 / 高，后者第三阶段 |
+| `src/renderer/src/components/editor/diff/monaco-view/diff-editor-hide-unchanged-options.ts` 配置折叠，`src/renderer/src/components/editor/combined-diff/scroll-viewport/use-combined-diff-virtualizer.ts` 按视口绘制 | `workspaces.ts::patchFor` 限制二进制/大文件，网页统一表按行渲染；制作人可快速定位长配表 | A 限制首屏行数，逐段展开；双栏共用行锚，窄屏单栏。中，强烈建议 A |
+| `src/main/git/source-control/mutations/git-conflict-operation.ts` 分辨合并、变基与中止，`src/renderer/src/components/editor/conflict-review/EditorConflictReviewSurface.tsx` 呈现冲突 | `workspace-actions.tsx` 有合并/回滚。可指出哪个资源需处理 | B 优先只读引导与保留副本；三方逐块写入需两端 revision、确认及恢复。中 / 高，写入第三阶段 |
+| `src/main/ipc/workspace-cleanup/workspace-cleanup-git-evidence.ts` 采集脏文件证据，`src/main/workspaces/cleanup/workspace-cleanup-removal-step.ts` 删除前重判；`src/cli/workspaces/worktree-ps-fleet.ts` 汇合状态 | `board-view.tsx` 六列及 `http/tasks.ts` 单任务操作已在；可批量找出已交付副本释放空间 | 只选已结束且登记的副本；新增改动、活动任务、待批或证据缺失均保留。逐项复核/记结果，手机沿用确认。中，强烈建议 B |
+| `src/renderer/src/components/automations/authoring/automation-templates.ts` 提供预设，`src/main/automations/automation-due-runs.ts` 逐条隔离异常，`automation-trigger-runs.ts` 调度单次发生 | `roles.ts`、团队模板、`monitor.ts` 和队列已有；策划表巡检可一键试跑 | 模板引用岗位和有类型的动作 ID，文件默认限定项目目录并防抖；补跑用持久账本。中，并入 2.7 |
+| `src/renderer/src/attention/agent-attention-policy.ts` 分开准入、未读写入及送达；`src/main/notifications/desktop-away-state.ts` 判断离桌，`announced-notification-registry.ts` 去重 | `state/app.ts`、`platform/browser.ts`、`/attention` 可定位现场。减少查看中重复响铃 | 用网页焦点与目标卡可见性判断；已读按设备，已处理由 Gateway 决定。静默时段与短时合并属工作台设计，未决一直保留。中，并入 2.8 |
+| `src/main/automations/automation-event-prompt.ts` 标记事件来源，触发器分配运行 | 2.7 将提供运行账本；`security/provenance.ts` 与 attention 可复用；早上可从简报回现场 | 专用本地钩子绑定预设；签名、限流、去重；外部 JSON 只作资料，不选权限。中，并入 2.8 |
+| `src/main/browser/element-grab/grab-picked-element.ts` 记录选中元素；`src/renderer/src/components/browser-pane/annotate/bind-guest-annotation-document.ts` 跟踪导航并解绑 | 已有 `security/egress.ts`，尚无隔离浏览器；制作人可点出有问题的控件 | 隔离配置；换页失效；只取短摘要/定位信息，排除输入值，人工预览后以 external_data 回传。登录/付款接管。中高，并入 2.9 后半 |
+| `src/main/workspace-hooks/setup-runner-script-text.ts` 生成平台脚本 | `permission-rules.ts` 已有结构化审批；制作人需要可解释的操作 | 明确不采纳裸终端、导入项目后自动跑脚本。2.7 命名动作固定实现、参数与项目范围，写入经审批 |
+| `src/renderer/src/components/worktree-jump/WorktreeJumpPalette.tsx` 重开时废弃上次查找 | `Sidebar.tsx` 按项目，看板可过滤；能找回另一项目的待办 | B 先做最近任务和项目快速定位；手机用选择器，保存任务草稿。低；常驻多项目页签第三阶段 |
+| `src/main/native-chat/agent-session-journal/journal-domain-history-page.ts` 分页，长 Diff 视口复用见上 | `events.ts` 先入库后通知，`ws.ts` 按 lastSeq 补发，`tasks.ts` 启动恢复。长会审恢复阅读位置 | A/B 度量首屏行数、分页与焦点；重启只恢复现场，收费/写入回合不自动重发。中；跨主机恢复、原生 App 与外部 PR/Linear 留第三阶段 |
+
+分批验收见[计划 §9](../plans/phase-2.md)。历史结果见[第一批验收](../acceptance/orca-batch-1.md)。

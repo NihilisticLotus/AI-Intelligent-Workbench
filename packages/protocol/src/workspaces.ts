@@ -57,7 +57,7 @@ export const WorkspaceTablePreview = z.discriminatedUnion('status', [
   z.object({ status: z.literal('unavailable'), path: z.string(), reason: z.string() }),
 ]);
 export type WorkspaceTablePreview = z.infer<typeof WorkspaceTablePreview>;
-export const WorkspaceFileDiff = z.object({ file: WorkspaceChange, patch: z.string().nullable(), patchHash: z.string().optional() });
+export const WorkspaceFileDiff = z.object({ file: WorkspaceChange, patch: z.string().nullable(), patchHash: z.string().optional(), hiddenReason: z.string().optional() });
 export type WorkspaceFileDiff = z.infer<typeof WorkspaceFileDiff>;
 
 export const RestoreWorkspaceFileBody = z.object({ path: z.string().min(1).max(4096) }).strict();

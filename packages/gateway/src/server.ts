@@ -226,7 +226,6 @@ async function startGateway(opts: GatewayOptions, dataDir: string, lock: Instanc
   });
   const events = new EventStore(db, new EventBus());
   const git = opts.git ?? await Git.discover();
-  const workspaces = new WorkspaceManager(db, git, dataDir);
   log(git.version ?? '未找到 git，新任务的隔离工作副本暂不可用。');
   const agentLog = agentLogger(dataDir, log);
   const processes = new ProcessRegistry(db, log);
@@ -260,6 +259,7 @@ async function startGateway(opts: GatewayOptions, dataDir: string, lock: Instanc
     ...(opts.noResponseToolCancelMs !== undefined ? { noResponseToolCancelMs: opts.noResponseToolCancelMs } : {}),
     log,
   });
+  const workspaces = new WorkspaceManager(db, git, dataDir, { secrets, sessionSecrets: id => tasks.sessionSecrets(id) });
   const attachments = new AttachmentService(db, dataDir);
   rollback.push(() => tasks.shutdown(), () => attachments.close());
   const accessAudit = new AccessAudit(db, log);

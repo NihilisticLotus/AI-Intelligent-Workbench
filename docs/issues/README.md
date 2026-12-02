@@ -209,3 +209,10 @@
 | [ISSUE-0201](ISSUE-0201-phase-two-document-baseline.md) | 计划基线和历史验收索引混淆已交付与预研 | fixed | 技术债 | 2026-12-01 | 2026-12-01 |
 | [ISSUE-0202](ISSUE-0202-stop-during-turn-finalization.md) | 回合收尾时点击停止仍可能显示待验收 | fixed | bug | 2026-12-01 | 2026-12-01 |
 | [ISSUE-0203](ISSUE-0203-attachment-test-ephemeral-port.md) | 随机端口命中 Fetch 禁用名单使附件检查偶发中止 | fixed | 测试 | 2026-12-01 | 2026-12-01 |
+| [ISSUE-0204](ISSUE-0204-table-diff-publication.md) | 配表在文本差异、批注和侧聊中的公开范围不一致 | fixed | bug | 2026-12-02 | 2026-12-02 |
+| [ISSUE-0205](ISSUE-0205-table-sensitive-headers.md) | 敏感表头识别与跨列脱敏失效 | fixed | bug | 2026-12-02 | 2026-12-02 |
+| [ISSUE-0206](ISSUE-0206-table-path-and-division.md) | 配表路径漏遮、普通除法误遮 | fixed | bug | 2026-12-02 | 2026-12-02 |
+| [ISSUE-0207](ISSUE-0207-table-rename-and-secret-rotation.md) | 配表改名与凭据轮换后仍可能回显文件名 | fixed | bug | 2026-12-02 | 2026-12-02 |
+| [ISSUE-0208](ISSUE-0208-worktree-preserved-mtime.md) | 保留时间戳覆盖资源时改动摘要可能漏报 | fixed | bug | 2026-12-02 | 2026-12-02 |
+| [ISSUE-0209](ISSUE-0209-worktree-directory-replacement.md) | 文件与目录同名替换时改动无法逐项审阅 | fixed | bug | 2026-12-02 | 2026-12-02 |
+| [ISSUE-0210](ISSUE-0210-large-resource-rename-accounting.md) | 大资源跨过快照上限会遮住另一文件的增删 | fixed | bug | 2026-12-02 | 2026-12-02 |

@@ -1,6 +1,6 @@
 // 工作区只由登记记录寻址；任务副本与原项目之间不建立链接。
 import { createHash, randomUUID } from 'node:crypto';
-import { createReadStream } from 'node:fs';
+import { createReadStream, type Stats } from 'node:fs';
 import { copyFile, lstat, mkdir, readFile, readdir, realpath, rm, writeFile, chmod, mkdtemp, rmdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,7 +14,7 @@ import { WorkspaceTransferReply, type WorkspaceTransferItem } from '@aic/protoco
 import type { WorkspaceTablePreview } from '@aic/protocol';
 import type { SecretService } from './secrets';
 import { HandoffRedactor } from './handoff/redact';
-import { parseTablePreview } from './workspace-table';
+import { canPublishTableText, parseTablePreview } from './workspace-table';
 
 export const SNAPSHOT_FILE_LIMIT = 50 * 1024 * 1024;
 export const COPY_CONFIRM_LIMIT = 100 * 1024 * 1024;
@@ -83,21 +83,34 @@ async function safePath(root: string, relative: string, missing = false): Promis
   }
   return cursor;
 }
-/** 只用于显示改动的哈希缓存：大小、修改时间和文件编号都没变时不重读内容（ISSUE-0100）。 */
-export type HashCache = Map<string, { size: number; mtimeMs: number; ino: number; hash: string }>;
-async function fileInfo(root: string, relative: string, cache?: HashCache): Promise<WorkspaceFile> {
+/** 同步程序可保留修改时间，缓存还需核对文件状态变更时间。 */
+export type HashCache = Map<string, { size: number; mtimeMs: number; ctimeMs: number; ino: number; hash: string }>;
+async function fileInfo(root: string, relative: string): Promise<WorkspaceFile> {
   const file = await safePath(root, relative);
-  const before = await lstat(file);
+  return hashFile(root, relative, file, await lstat(file));
+}
+// 旧索引或基准路径可能已变成目录；目录中的现有文件由 Git 另行列出。
+async function inspectWorktreeFile(root: string, relative: string) {
+  try {
+    const file = await safePath(root, relative);
+    const stat = await lstat(file);
+    if (!stat.isDirectory()) return { file, stat };
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
+  }
+}
+async function hashFile(root: string, relative: string, file: string, before: Stats, cache?: HashCache): Promise<WorkspaceFile> {
   if (!before.isFile()) fail('workspace.file', '工作区只支持普通文件。');
   const known = cache?.get(file);
-  if (known && known.size === before.size && known.mtimeMs === before.mtimeMs && known.ino === before.ino) return { path: relative, size: before.size, mtimeMs: before.mtimeMs, hash: known.hash };
+  if (known && known.size === before.size && known.mtimeMs === before.mtimeMs && known.ctimeMs === before.ctimeMs && known.ino === before.ino) return { path: relative, size: before.size, mtimeMs: before.mtimeMs, hash: known.hash };
   const hash = createHash('sha256');
   for await (const chunk of createReadStream(file)) hash.update(chunk);
   const after = await lstat(await safePath(root, relative));
-  if (before.size !== after.size || before.mtimeMs !== after.mtimeMs || before.ino !== after.ino) fail('workspace.changed', '准备工作区时文件发生变化，请重试。');
+  if (before.size !== after.size || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs || before.ino !== after.ino) fail('workspace.changed', '准备工作区时文件发生变化，请重试。');
   const digest = hash.digest('hex');
   // 与 git 的“同一时刻写入”判断一致：刚修改不到 2 秒的文件不缓存，避免同一时间戳内的再次写入被漏掉。
-  if (cache && Date.now() - before.mtimeMs > 2000) cache.set(file, { size: before.size, mtimeMs: before.mtimeMs, ino: before.ino, hash: digest });
+  if (cache && Date.now() - Math.max(before.mtimeMs, before.ctimeMs) > 2000) cache.set(file, { size: before.size, mtimeMs: before.mtimeMs, ctimeMs: before.ctimeMs, ino: before.ino, hash: digest });
   return { path: relative, size: before.size, mtimeMs: before.mtimeMs, hash: digest };
 }
 async function enumerate(root: string, ignores: string[], builtins: boolean, legacyFiles: readonly string[] = []): Promise<WorkspaceFile[]> {
@@ -224,7 +237,8 @@ export class WorkspaceManager {
     });
   }
   async settle() { await Promise.allSettled([...this.pending.values()]); }
-  constructor(private readonly db: Db, readonly git: Git, private readonly dataDir: string) {}
+  constructor(private readonly db: Db, readonly git: Git, private readonly dataDir: string,
+    private readonly tablePrivacy?: { secrets: SecretService; sessionSecrets: (id: string) => readonly string[] }) {}
 
   get(taskId: string): WorkspaceRecord | undefined {
     const row = this.db.get<{ record_json: string }>('SELECT record_json FROM workspace_records WHERE task_id=?', taskId);
@@ -368,19 +382,18 @@ export class WorkspaceManager {
     const paths = [...new Set(names)].filter(file => !consolePath(file));
     if (limitTurn) {
       if (paths.length > TURN_FILE_LIMIT) return turnLimit();
-      // 先检查体积，再散列文件，避免大型游戏资产拖慢开始执行。
       let bytes = 0;
-      for (const file of paths) {
-        try { bytes += (await lstat(await safePath(record.path,file))).size; }
-        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+      for (const relative of paths) {
+        bytes += (await inspectWorktreeFile(record.path, relative))?.stat.size ?? 0;
         if (bytes > TURN_SIZE_LIMIT) return turnLimit();
       }
     }
+    let cache = this.hashCaches.get(record.taskId);
+    if (!cache) { cache = new Map(); this.hashCaches.set(record.taskId, cache); }
     const result: WorkspaceFile[] = [];
-    for (const file of paths) {
-      let cache = this.hashCaches.get(record.taskId); if (!cache) { cache = new Map(); this.hashCaches.set(record.taskId, cache); }
-      try { result.push(await fileInfo(record.path, file, cache)); }
-      catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
+    for (const relative of paths) {
+      const info = await inspectWorktreeFile(record.path, relative);
+      if (info) result.push(await hashFile(record.path, relative, info.file, info.stat, cache));
     }
     return result;
   }
@@ -518,30 +531,49 @@ export class WorkspaceManager {
       if (match) baseSizes.set(match[2]!, Number(match[1]));
     }
     const afterSizes = new Map(current.map(f => [f.path, f.size]));
-    const common = ['diff','--no-ext-diff','--no-textconv','--find-renames',from,tree];
-    const status = (await this.git.checked([...common, '--name-status','-z','--','.',excludeConsole],opts)).toString().split('\0');
-    const stats = (await this.git.checked([...common, '--numstat','-z','--','.',excludeConsole],opts)).toString().split('\0');
-    const counts = new Map<string, { added: number; removed: number; binary: boolean }>();
-    for (let i = 0; i < stats.length && stats[i]; i++) {
-      const m = /^(\d+|-)\t(\d+|-)\t([\s\S]*)$/.exec(stats[i]!);
-      if (!m) fail('workspace.diff', '无法解析改动统计。');
-      let file = m[3]!;
-      if (!file) { i++; file = stats[++i]!; }
-      counts.set(file, { added: m[1] === '-' ? 0 : Number(m[1]), removed: m[2] === '-' ? 0 : Number(m[2]), binary: m[1] === '-' });
-    }
+    const readDiff = async (option: string, detectRenames = true) =>
+      (await this.git.checked(['diff','--no-ext-diff','--no-textconv',detectRenames ? '--find-renames' : '--no-renames',from,tree,option,'-z','--','.',excludeConsole],opts)).toString().split('\0');
+    const readCounts = async (detectRenames: boolean) => {
+      const stats = await readDiff('--numstat', detectRenames);
+      const counts = new Map<string, { added: number; removed: number; binary: boolean }>();
+      for (let i = 0; i < stats.length && stats[i]; i++) {
+        const m = /^(\d+|-)\t(\d+|-)\t([\s\S]*)$/.exec(stats[i]!);
+        if (!m) fail('workspace.diff', '无法解析改动统计。');
+        let file = m[3]!;
+        if (!file) { i++; file = stats[++i]!; }
+        counts.set(file, { added: m[1] === '-' ? 0 : Number(m[1]), removed: m[2] === '-' ? 0 : Number(m[2]), binary: m[1] === '-' });
+      }
+      return counts;
+    };
+    const status = await readDiff('--name-status'), counts = await readCounts(true);
+    const largeBase = new Map(largeFiles.map(f => [f.path, f]));
+    const hasLargeSide = (file: string) => largeBase.has(file) || (afterSizes.get(file) ?? 0) > SNAPSHOT_FILE_LIMIT;
+    let separateCounts: typeof counts | undefined;
     const files: WorkspaceChange[] = [];
     for (let i = 0; i < status.length && status[i]; i++) {
       const mode = status[i]![0];
       const oldPath = workspaceRelative(status[++i]!);
       const file = mode === 'R' ? workspaceRelative(status[++i]!) : oldPath;
       if (!['A','M','D','R','T'].includes(mode!)) fail('workspace.diff', '改动类型暂不支持。');
+      // 大资源在比较树中可能没有对象。若 Git 把另一份小文件配成改名，
+      // 恢复小文件独立的增删统计，大资源本身由下方两端的清单补回。
+      if (mode === 'R' && (hasLargeSide(oldPath) || hasLargeSide(file))) {
+        separateCounts ??= await readCounts(false);
+        for (const [name, change] of [[oldPath,'D'],[file,'A']] as const) {
+          if (hasLargeSide(name)) continue;
+          const stat = separateCounts.get(name);
+          if (!stat) fail('workspace.diff', '缺少文件的独立增删统计。');
+          const beforeSize = baseSizes.get(name) ?? 0, afterSize = afterSizes.get(name) ?? 0;
+          files.push({path:name,status:change,...stat,beforeSize,afterSize,tooLarge:Math.max(beforeSize,afterSize)>FILE_DIFF_LIMIT});
+        }
+        continue;
+      }
       const beforeSize = baseSizes.get(oldPath) ?? 0, afterSize = afterSizes.get(file) ?? 0;
       files.push({ path: file, ...(mode === 'R' ? { oldPath } : {}), status: (mode === 'T' ? 'M' : mode) as WorkspaceChange['status'],
         ...(counts.get(file) ?? { added: 0, removed: 0, binary: false }), beforeSize, afterSize,
         tooLarge: beforeSize > FILE_DIFF_LIMIT || afterSize > FILE_DIFF_LIMIT });
     }
     // 快照不存大文件，但不能把它们的变化静默丢掉或误显示成删除。
-    const largeBase = new Map(largeFiles.map(f => [f.path, f]));
     for (const f of current) {
       const initial = largeBase.get(f.path);
       if (f.size <= SNAPSHOT_FILE_LIMIT && !initial) continue;
@@ -696,38 +728,61 @@ export class WorkspaceManager {
     if (protectedTablePath(relative)) {
       throw Errors.forbidden('受保护的文件不能预览为配表。');
     }
-    const currentSecrets = sessionSecrets();
-    const pathRedactor = new HandoffRedactor([...await secrets.forRedaction(relative), ...currentSecrets]);
-    if (pathRedactor.text(relative) !== relative) throw Errors.forbidden('文件名含有受保护的信息，不能预览。');
-    return this.exclusive(taskId, async () => {
+    const known = new Set(sessionSecrets());
+    let names = relative;
+    const checkName = async () => {
+      const stored = await secrets.forRedaction(names);
+      for (const key of sessionSecrets()) known.add(key);
+      if (new HandoffRedactor([...stored, ...known]).text(names) !== names) {
+        throw Errors.forbidden('文件名含有受保护的信息，不能预览。');
+      }
+    };
+    await checkName();
+    const result = await this.exclusive(taskId, async () => {
       const record = await this.checkedRecord(taskId);
       if (record.state !== 'ready') return unavailable('工作副本尚未准备好。');
       return this.comparisonObjects(record, async env => {
         const { result, tree } = await this.changes(record, false, env, record.kind === 'worktree');
         const file = result.files.find(f => f.path === relative);
         if (!file) return unavailable('该文件已不在任务累计改动中，请刷新改动列表。');
-        if (file.oldPath && protectedTablePath(file.oldPath)) throw Errors.forbidden('原文件受保护，不能预览为配表。');
+        if (file.oldPath) {
+          if (protectedTablePath(file.oldPath)) throw Errors.forbidden('原文件受保护，不能预览为配表。');
+          names = file.oldPath + '\n' + relative;
+          await checkName();
+        }
         if (file.status === 'D') return unavailable('文件已删除，当前副本没有可预览的配表。');
         if (file.tooLarge) return unavailable('文件超过 1 MiB，无法预览。');
         if (file.binary) return unavailable('二进制文件无法预览为配表。');
         const patch = await this.patchFor(record, file, tree, env);
         if (patch.patch === null) return unavailable('文本差异超过 1 MiB，无法预览。');
         // 只读生成补丁时的同一棵树，避免打开用户原项目或随后被替换的磁盘路径。
-        const opts = { ...this.options(record), env };
-        const entry = await this.git.checked(['ls-tree', '-lz', tree, '--', ':(literal)' + relative], opts);
-        const match = /^(?:100644|100755) blob ([a-f0-9]{40,64}) +(\d+)\t([\s\S]+)\0$/.exec(entry.toString());
-        if (!match || match[3] !== relative) return unavailable('当前版本没有可预览的普通文件。');
-        const size = Number(match[2]);
-        if (size > FILE_DIFF_LIMIT) return unavailable('文件超过 1 MiB，无法预览。');
-        const bytes = await this.git.checked(['cat-file', 'blob', match[1]!], { ...opts, maxOutput: size + 1 });
-        return parseTablePreview(relative, bytes, secrets, [...currentSecrets, ...sessionSecrets()]);
+        const bytes = await this.tableBlob(record, tree, relative, env);
+        if (!bytes) return unavailable('当前版本没有可预览的限额内普通文件。');
+        for (const key of sessionSecrets()) known.add(key);
+        return parseTablePreview(relative, bytes, secrets, [...known]);
       });
     });
+    // 读取工作副本期间任务可能完成交接。任何返回（包括“文件已删除”）都携带文件名。
+    const usedKeyCount = known.size;
+    await checkName();
+    if (result.status === 'ready' && known.size !== usedKeyCount) return unavailable('会话凭据已更新，请刷新配表预览。');
+    return result;
+  }
+
+  private async tableBlob(record: WorkspaceRecord, tree: string, name: string, env: NodeJS.ProcessEnv): Promise<Buffer | null> {
+    const opts = { ...this.options(record), env };
+    const entry = await this.git.checked(['ls-tree', '-lz', tree, '--', ':(literal)' + name], opts);
+    const match = /^(?:100644|100755) blob ([a-f0-9]{40,64}) +(\d+)\t([\s\S]+)\0$/.exec(entry.toString());
+    if (!match || match[3] !== name || Number(match[2]) > FILE_DIFF_LIMIT) return null;
+    return this.git.checked(['cat-file', 'blob', match[1]!], { ...opts, maxOutput: Number(match[2]) + 1 });
   }
 
   fileDiff(taskId: string, relative: string): Promise<WorkspaceFileDiff> {
-    return this.fileDiffs(taskId, [relative], diff => diff).then(files => files.get(relative)
-      ?? fail('workspace.file', '该文件不在任务改动列表中。'));
+    return this.fileDiffs(taskId, [relative], diff => diff).then(files => {
+      const diff = files.get(relative) ?? fail('workspace.file', '该文件不在任务改动列表中。');
+      if (diff.file.path !== relative) throw Errors.forbidden('文件名含有受保护的信息，不能显示文本差异。');
+      return diff;
+    });
   }
 
   /** 同一批意见共享一棵比较树；临时 Git 对象在全部文件读完后释放。 */
@@ -739,18 +794,63 @@ export class WorkspaceManager {
         const { result, tree } = await this.changes(record, false, env, record.kind === 'worktree');
         const patches = new Map<string, T>();
         for (const file of result.files) {
-          if (selected.has(file.path)) patches.set(file.path, select(await this.patchFor(record, file, tree, env)));
+          if (selected.has(file.path)) patches.set(file.path, select(await this.reviewPatch(record, file, tree, env)));
         }
         return patches;
       });
     });
   }
 
+  private async reviewPatch(record: WorkspaceRecord, file: WorkspaceChange, tree: string, env: NodeJS.ProcessEnv): Promise<WorkspaceFileDiff> {
+    let diff = await this.patchFor(record, file, tree, env);
+    if (diff.patch !== null && (!diff.patch.startsWith('diff --git ') || diff.patch.includes('\ndiff --git '))) {
+      diff = { file, patch: null, hiddenReason: '无法确认差异只包含所选文件，请刷新改动列表。' };
+    }
+    const before = file.oldPath ?? file.path;
+    const isTable = (name: string) => /\.(csv|tsv)$/i.test(name);
+    if (!(isTable(before) || isTable(file.path))) return diff;
+    const hidden = { file, patch: null, hiddenReason: '无法确认整份配表差异均可公开，已隐藏文本差异。' };
+    const policy = this.tablePrivacy;
+    if (!policy) return hidden;
+    const names = before + '\n' + file.path;
+    const stored = await policy.secrets.forRedaction(names);
+    const sessions = policy.sessionSecrets(record.taskId);
+    const hideNames = (redact: HandoffRedactor) => ({ ...hidden, file: { ...file, path: redact.text(file.path),
+      ...(file.oldPath ? { oldPath: redact.text(file.oldPath) } : {}) } });
+    const redact = new HandoffRedactor([...stored, ...sessions]);
+    if (redact.text(names) !== names) return hideNames(redact);
+    if (diff.patch === null) return diff;
+    if (protectedTablePath(before) || protectedTablePath(file.path) || !isTable(before) || !isTable(file.path)) return hidden;
+    // 两侧内容来自生成补丁的同一对 Git 对象。删除行、未展示的列同样会出现在文本差异中。
+    const sides = [
+      ...(file.status === 'A' ? [] : [{ oid: record.baseRef!, name: before }]),
+      ...(file.status === 'D' ? [] : [{ oid: tree, name: file.path }]),
+    ];
+    for (const side of sides) {
+      const bytes = await this.tableBlob(record, side.oid, side.name, env);
+      if (!bytes || !await canPublishTableText(side.name, bytes, policy.secrets, sessions)) return hidden;
+    }
+    // 异步读取期间会话可能轮换，仅发布按当前凭据核过的补丁。
+    const current = policy.sessionSecrets(record.taskId);
+    if (current.some(value => !sessions.includes(value))) return hideNames(new HandoffRedactor([...stored, ...sessions, ...current]));
+    return diff;
+  }
+
   private async patchFor(record: WorkspaceRecord, file: WorkspaceChange, tree: string, env: NodeJS.ProcessEnv): Promise<WorkspaceFileDiff> {
       if (file.binary || file.tooLarge) return { file, patch: null };
       try {
-        const patch = await this.git.checked(['diff','--no-ext-diff','--no-textconv','--find-renames',record.baseRef!,tree,'--', ...(file.oldPath ? [file.oldPath] : []), file.path], {
-          ...this.options(record), maxOutput: FILE_DIFF_LIMIT, env: { ...env,GIT_LITERAL_PATHSPECS: '1' },
+        const names = file.oldPath ? [file.oldPath, file.path] : [file.path];
+        const pathspecs = names.flatMap(name => {
+          const escaped = name.replace(/[[\]*?]/g, '\\$&');
+          if (names.some(other => other.startsWith(name + '/'))) {
+            // 改名端点可能互为祖孙，排除整目录会连另一个端点也排掉。转义首字符使 glob 精确匹配这一项。
+            return [':(top,glob)' + (escaped.startsWith('\\') ? escaped : '\\' + escaped)];
+          }
+          // literal 仍会递归选择另一侧的同名目录，必须显式排除它的后代。
+          return [':(top,literal)' + name, ':(top,exclude,glob)' + escaped + '/**'];
+        });
+        const patch = await this.git.checked(['diff','--no-color','--no-ext-diff','--no-textconv','--find-renames',record.baseRef!,tree,'--', ...pathspecs], {
+          ...this.options(record), maxOutput: FILE_DIFF_LIMIT, env,
         });
         const text = patch.toString('utf8');
         return { file, patch: text, patchHash: createHash('sha256').update(text).digest('hex') };

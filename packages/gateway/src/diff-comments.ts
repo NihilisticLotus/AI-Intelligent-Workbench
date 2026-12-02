@@ -3,6 +3,7 @@
 // - 严禁返回本机路径或密钥；所有回传修订严格复用原任务的 TaskService.prompt（保留岗位人设、模型、权限上限与工作副本隔离）。
 import { wrapProvenance } from './security/provenance';
 import { hidePaths, redactorFor } from './long-memory';
+import { HandoffRedactor } from './handoff/redact';
 import {
   AttentionSummary,
   CreateDiffCommentBody,
@@ -73,6 +74,13 @@ function freshness(comment: DiffComment, patchHash?: string) {
   return { outdated: true, outdatedReason: '文件已变更，请核对原行位置与内容' };
 }
 
+function reviewComment(comment: DiffComment, hash: string | undefined, redact: HandoffRedactor) {
+  const state = freshness(comment, hash);
+  // 旧记录只保存当时的文件名。改扩展名、删除或结束任务后无法从它核实原行的公开范围。
+  const lineText = state.outdated ? '（原行内容已隐藏，请核对当前文件）' : redact.text(comment.lineText, comment.filePath);
+  return { ...comment, ...state, lineText, filePath: redact.text(comment.filePath) };
+}
+
 /** 将多条行级意见整理为确定性、引用安全的中文修订提示，供交回原岗位执行。 */
 export function formatDiffFeedbackPrompt(comments: readonly DiffComment[], note?: string): string {
   const blocks = comments.map((c, idx) => {
@@ -125,6 +133,11 @@ function rowToComment(row: DiffCommentRow): DiffComment {
 export class DiffComments {
   constructor(private s: Services) {}
 
+  private async commentRedactor(taskId: string, text: string) {
+    const stored = await this.s.secrets.forRedaction(text);
+    return new HandoffRedactor([...stored, ...this.s.tasks.sessionSecrets(taskId)]);
+  }
+
   private getRow(taskId: string, commentId: string): DiffCommentRow {
     const row = this.s.db.get<DiffCommentRow>(
       'SELECT * FROM diff_comments WHERE id = ? AND task_id = ?',
@@ -164,11 +177,8 @@ export class DiffComments {
       );
     const comments = rows.map(rowToComment);
     const patches = await this.livePatches(taskId, comments.map((c) => c.filePath));
-    const redact = await redactorFor(this.s.secrets, comments.map(c => c.lineText).join('\n'));
-    const enriched = comments.map(comment => ({
-      ...comment, lineText: redact.text(comment.lineText, comment.filePath),
-      ...freshness(comment, patches.get(comment.filePath)),
-    }));
+    const redact = await this.commentRedactor(taskId, comments.map(c => c.filePath + '\n' + c.lineText).join('\n'));
+    const enriched = comments.map(comment => reviewComment(comment, patches.get(comment.filePath), redact));
     return DiffCommentList.parse({ items: enriched });
   }
 
@@ -193,7 +203,7 @@ export class DiffComments {
         || input.lineText !== undefined && input.lineText !== matchedLine.text.slice(0, 4000)) {
       throw Errors.conflict('这段差异已经变化，请刷新后重新选择改动行');
     }
-    const redact = await redactorFor(this.s.secrets, matchedLine.text);
+    const redact = await this.commentRedactor(taskId, diff.file.path + '\n' + matchedLine.text);
     const excerpt = redact.text(matchedLine.text, diff.file.path).slice(0, 4000);
     this.requireOpen(taskId);
     const t = now();
@@ -215,11 +225,7 @@ export class DiffComments {
       t,
       t,
     );
-    return DiffComment.parse({
-      ...rowToComment(this.getRow(taskId, id)),
-      outdated: false,
-      outdatedReason: null,
-    });
+    return DiffComment.parse(reviewComment(rowToComment(this.getRow(taskId, id)), diff.patchHash, redact));
   }
 
   async patch(taskId: string, commentId: string, raw: PatchDiffCommentBody) {
@@ -248,11 +254,8 @@ export class DiffComments {
     );
     const updated = rowToComment(this.getRow(taskId, commentId));
     const patches = await this.livePatches(taskId, [updated.filePath]);
-    return DiffComment.parse({
-      ...updated,
-      lineText: (await redactorFor(this.s.secrets, updated.lineText)).text(updated.lineText, updated.filePath),
-      ...freshness(updated, patches.get(updated.filePath)),
-    });
+    const redact = await this.commentRedactor(taskId, updated.filePath + '\n' + updated.lineText);
+    return DiffComment.parse(reviewComment(updated, patches.get(updated.filePath), redact));
   }
 
   remove(taskId: string, commentId: string, expectedUpdatedAt?: number) {

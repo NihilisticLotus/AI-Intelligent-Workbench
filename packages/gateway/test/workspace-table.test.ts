@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WorkspaceTablePreview } from '@aic/protocol';
 import { openDb } from '../src/db';
 import { MemorySecretStore, SecretService } from '../src/secrets';
-import { parseTablePreview } from '../src/workspace-table';
+import { canPublishTableText, parseTablePreview } from '../src/workspace-table';
 import { makeProject, startGw, type TestGw } from './helpers';
 
 let gateway: TestGw | undefined;
@@ -31,6 +31,22 @@ describe('只读配表解析', () => {
       expect(await parse('关卡.csv', data)).toMatchObject({ status: 'unavailable' });
     }
   });
+  it('表头的显示文字已被打码时仍按原列名掩盖后续值', async () => {
+    const db = openDb(':memory:');
+    try {
+      const service = new SecretService(db, new MemorySecretStore());
+      const preview = await parseTablePreview('设置.csv', Buffer.from('名称,password\n区域,合成样例'), service, ['pass']);
+      expect(preview).toMatchObject({ rows: [['名称', '***word'], ['区域', '***']] });
+    } finally { db.close(); }
+  });
+  it('前置空行后的凭据列使用原表头识别，保留普通策划字段', async () => {
+    const preview = await parse('配置.tsv', '\r\n区域\tclient_secret\tOPENAI_API_KEY\taccessToken\tTokenCost\r\n东部\t样本一\t样本二\t样本三\t12');
+    expect(preview).toMatchObject({ rows: [[''], ['区域','client_secret','OPENAI_API_KEY','accessToken','TokenCost'], ['东部','***','***','***','12']] });
+  });
+  it('隐藏说明中的本机路径，保留普通网址、相对资源名和除法', async () => {
+    const preview = await parse('配方.csv', '说明\n"参考 https://game.invalid/a\n位置：/Users/demo/asset"\n根=/home/demo/game\nAssets/技能.asset\n=6 / 2');
+    expect(preview).toMatchObject({ rows: [['说明'], ['参考 https://game.invalid/a\n位置：（已隐藏路径）'], ['根=（已隐藏路径）'], ['Assets/技能.asset'], ['=6 / 2']] });
+  });
   it('跨列打码不能把后面的敏感单元格错放到其他列', async () => {
     const db = openDb(':memory:');
     try {
@@ -53,6 +69,21 @@ describe('只读配表解析', () => {
     expect(limited.rows).toHaveLength(100);
     expect(limited.rows[0]).toHaveLength(32);
     expect(limited.rows[0]?.[0]).toBe('🧭'.repeat(255)+'…');
+  });
+  it('文本发布检查包含预览外的行列与整格内容，正常宽表仍可逐行审阅', async () => {
+    const db = openDb(':memory:');
+    try {
+      const service = new SecretService(db, new MemorySecretStore());
+      const canPublish = (content: string | Buffer) => canPublishTableText('数值.csv', Buffer.from(content), service, ['合成"引用']);
+      const wide = Array.from({ length: 40 }, (_, i) => '数值' + i).join(',');
+      const tall = Array<string>(105).fill(wide).join('\n');
+      expect(await canPublish(tall + '\n=6 / 2,https://game.invalid/a,' + '甲'.repeat(350))).toBe(true);
+      expect(await canPublish(tall + '\n备注,位置=/home/demo/test')).toBe(false);
+      expect(await canPublish(wide + ',password\n')).toBe(false);
+      expect(await canPublish('名称\n"' + '甲'.repeat(350) + '合成""引用"')).toBe(false);
+      expect(await canPublish(tall + '\n"不完整')).toBe(false);
+      expect(await canPublish(Buffer.from([0xff]))).toBe(false);
+    } finally { db.close(); }
   });
 });
 
@@ -123,5 +154,28 @@ describe('配表只能读取同一改动对象', () => {
     const linked = await f.get('外部/配表.csv');
     expect([400,409]).toContain(linked.status);
     expect(linked.text).not.toContain('瞬移');
+  });
+  it('排队读取期间若会话凭据发生轮换，错误结果也不回显受保护文件名', async () => {
+    const f = await fixture(true);
+    const label = '合成会话名';
+    const rotated: string[] = [];
+    vi.spyOn(f.t.gw.services.tasks, 'sessionSecrets').mockImplementation(() => [...rotated]);
+    const checked = f.manager.git.checked.bind(f.manager.git);
+    vi.spyOn(f.manager.git, 'checked').mockImplementation((args, options) => {
+      if (args.includes('--git-path') && args.includes('objects')) rotated.push(label);
+      return checked(args, options);
+    });
+    const reply = await f.get(label + '.csv');
+    expect(reply.status).toBe(403);
+    expect(reply.text).not.toContain(label);
+  });
+  it('改名后的表若旧文件名含已保存凭据，响应隐藏旧名称和表格内容', async () => {
+    const f = await fixture(true);
+    await f.t.gw.services.secrets.save('停用.tsv');
+    renameSync(path.join(f.root, '停用.tsv'), path.join(f.root, '规则.tsv'));
+    const reply = await f.get('规则.tsv');
+    expect(reply.status).toBe(403);
+    expect(reply.text).not.toContain('停用');
+    expect(reply.text).not.toContain('标记');
   });
 });

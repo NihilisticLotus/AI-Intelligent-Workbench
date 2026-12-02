@@ -24,3 +24,4 @@
 
 - 2026-12-02 复审时，基线把列名显示成 `***word`，下一行仍显示合成值。前置空行的三个凭据字段也显示了原值。
 - 2026-12-02 修复后，两个新增用例均通过。三个凭据字段均显示 `***`，`TokenCost` 保留数值，原有跨列分隔符回归继续通过。测试位于 `packages/gateway/test/workspace-table.test.ts:34`、第 42、50 行。[离线回归](../../packages/gateway/test/workspace-table.test.ts)
+- 2026-12-02 修复提交为 `ac04526`，对应验证见[独立复审验收](../acceptance/review-turn-audit.md)。

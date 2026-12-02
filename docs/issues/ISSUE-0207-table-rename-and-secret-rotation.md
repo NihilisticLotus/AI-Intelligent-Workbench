@@ -24,3 +24,4 @@
 
 - 2026-12-02 两个离线用例在修复前分别收到 HTTP 200，预期均为 403。改名用例使用真实 Git 对象比较，轮换用例通过测试钩子控制发生时间。
 - 2026-12-02 修复后两项请求均返回 403，响应正文中没有受保护的文件名，改名响应也没有配表内容。测试位于 `packages/gateway/test/workspace-table.test.ts:158` 和第 172 行。[离线回归](../../packages/gateway/test/workspace-table.test.ts)
+- 2026-12-02 修复提交为 `ac04526`，对应验证见[独立复审验收](../acceptance/review-turn-audit.md)。

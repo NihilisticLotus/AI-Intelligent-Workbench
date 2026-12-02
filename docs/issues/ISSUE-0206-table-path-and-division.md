@@ -23,3 +23,4 @@
 
 - 2026-12-02 复审时，预览测试在基线失败，合成路径仍可见，带空格的除法公式被改写。
 - 2026-12-02 修复后，合成目录替换为“（已隐藏路径）”，同一格内的网址、项目相对资源名与完整公式均符合预期。测试位于 `packages/gateway/test/workspace-table.test.ts:46`。[离线回归](../../packages/gateway/test/workspace-table.test.ts)
+- 2026-12-02 修复提交为 `ac04526`，对应验证见[独立复审验收](../acceptance/review-turn-audit.md)。

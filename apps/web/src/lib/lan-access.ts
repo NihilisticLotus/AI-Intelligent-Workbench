@@ -65,7 +65,7 @@ export function canToggleLan(state: LanState | null, choice: LanInterface | null
 
 export const operationLabel: Record<AccessOperation, string> = {
   'task.permission': '开启自动权限', 'project.permissions': '修改项目权限规则', 'project.delete': '删除项目', 'device.revoke': '吊销设备',
-  'workspace.merge': '合并改动', 'workspace.apply': '应用改动', 'workspace.rollback': '回滚工作副本', 'workspace.discard': '丢弃工作副本',
+  'workspace.merge': '合并改动', 'workspace.apply': '应用改动', 'workspace.rollback': '回滚工作副本', 'workspace.discard': '丢弃工作副本', 'workspace.reclaim': '回收已结束任务的工作副本',
   'workspace.restore_file': '还原文件', 'workspace.delete_task': '删除任务和工作副本', 'workspace.restore_handoff': '恢复交接检查点',
 };
 

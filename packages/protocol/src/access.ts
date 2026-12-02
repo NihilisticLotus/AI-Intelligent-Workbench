@@ -55,7 +55,7 @@ export type RevokeLanResult = z.infer<typeof RevokeLanResult>;
 
 export const AccessOperation = z.enum([
   'task.permission', 'project.permissions', 'project.delete', 'device.revoke', 'workspace.merge', 'workspace.apply',
-  'workspace.rollback', 'workspace.discard', 'workspace.restore_file', 'workspace.delete_task', 'workspace.restore_handoff',
+  'workspace.rollback', 'workspace.discard', 'workspace.reclaim', 'workspace.restore_file', 'workspace.delete_task', 'workspace.restore_handoff',
 ]);
 export type AccessOperation = z.infer<typeof AccessOperation>;
 export const AccessConfirmId = z.string().regex(/^access_[A-Za-z0-9_-]{12}$/);

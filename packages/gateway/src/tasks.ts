@@ -412,12 +412,11 @@ export class TaskService {
     } finally {this.configuring.delete(id);}
   }
 
+  workspaceReclaimActive = (id:string) => this.isBusy(id) || this.runtimes.has(id) || !!this.roomLifecycle?.busy(id);
+
   async cleanupWorkspaces() {
     if(!this.workspaces)return {removed:[],failed:[]};
-    return this.workspaces.cleanup(async id=>{
-      if(this.isBusy(id))return false;
-      await this.dropRuntime(id,'workspace_cleanup');return true;
-    });
+    return this.workspaces.cleanup(undefined,Date.now(),this.workspaceReclaimActive);
   }
 
   async deleteTask(id:string) {

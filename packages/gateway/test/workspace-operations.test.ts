@@ -273,6 +273,7 @@ describe('临时仓库合并与撤销',()=>{
   });
   it('清理只删除到期终态登记，未完成副本和用户目录保留',async()=>{
     const done=await workspace('task_done'),active=await workspace('task_active');await put(done.path,'notes.txt','修改');await merge(done.taskId);const at=manager.operation(done.taskId)!.finishedAt;
+    db.run("INSERT INTO tasks(id,project_id,title,prompt,status,permission_level,agent,last_activity_at,created_at,updated_at) VALUES(?,?,'已交付','离线测试','merged','ask','fake',0,0,0)",done.taskId,done.projectId);
     expect(await manager.cleanup(undefined,at+6*86400000)).toEqual({removed:[],failed:[]});expect(await manager.cleanup(undefined,at+8*86400000)).toEqual({removed:[done.taskId],failed:[]});expect(manager.get(active.taskId)).toBeDefined();await access(active.path);expect(await readFile(path.join(project,'notes.txt'),'utf8')).toBe('修改');expect(manager.operation(done.taskId)?.removedAt).toBeTypeOf('number');
   });
   it('清理拒绝篡改登记路径，保留用户目录',async()=>{

@@ -224,3 +224,7 @@
 | [ISSUE-0216](ISSUE-0216-review-mode-layout-shift.md) | 窄屏加载已阅按钮时挪动配表预览入口 | fixed | bug | 2026-12-02 | 2026-12-02 |
 | [ISSUE-0217](ISSUE-0217-review-quote-eligibility.md) | 修订对照可能显示无法完整核实的旧摘录 | fixed | bug | 2026-12-02 | 2026-12-02 |
 | [ISSUE-0218](ISSUE-0218-edge-review-background-tab.md) | Edge 验收在后台标签或异步文件清单处中断 | fixed | bug | 2026-12-02 | 2026-12-02 |
+| [ISSUE-0219](ISSUE-0219-workspace-retention-data.md) | 到期清理可能移除交付后又被修改的副本 | fixed | bug | 2026-12-03 | 2026-12-03 |
+| [ISSUE-0224](ISSUE-0224-workspace-registered-project.md) | 副本下另一个已登记项目即使没有任务也可能被回收 | fixed | bug | 2026-12-03 | 2026-12-03 |
+| [ISSUE-0225](ISSUE-0225-workspace-artifact-reclaim-race.md) | 交付工件写入与回收核对并行时误报新改动 | fixed | bug | 2026-12-03 | 2026-12-03 |
+| [ISSUE-0229](ISSUE-0229-edge-workbench-settle.md) | 刷新副本清单时仍可点击尚未就绪的预览 | fixed | bug | 2026-12-03 | 2026-12-03 |

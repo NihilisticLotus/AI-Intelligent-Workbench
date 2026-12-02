@@ -3,6 +3,7 @@ import type { Task, WorkspaceChanges, WorkspaceOperationResult } from '@aic/prot
 import { api, putTask, sendPrompt, useApp, useRemoteAccess } from '../state/app';
 import { toast, toastError } from '../state/ui';
 import { Dialog, asApiError, confirmDialog, formatApiError } from './ui';
+import { openChanges } from '../state/details';
 import { platform } from '../platform';
 
 export function WorkspaceActions({task,changes,refresh}:{task:Task;changes:WorkspaceChanges|null;refresh:()=>void}) {
@@ -37,7 +38,7 @@ export function WorkspaceActions({task,changes,refresh}:{task:Task;changes:Works
   return <div className="workspace-actions">
     {!dialog?notices:null}
     {removed?<p className="d-note">工作副本已清理，任务记录仍保留。</p>:<>
-      {conflict.length?<section className="workspace-conflict" role="alert"><strong>合并有冲突，原项目未改动</strong><ul>{conflict.map(f=><li key={f}>{f}</li>)}</ul><p>失败的合并已中止。请在副本中重新整合基准分支、解决冲突并提交。</p><button className="btn sm" disabled={working||finished} onClick={()=>void run(async()=>{await sendPrompt(task.id,'请仅在当前登记的工作副本中解决本次合并冲突。先把项目基准分支重新合并进当前任务分支，解决冲突后在副本里提交。禁止修改原项目工作目录、切换原项目分支、推送或拉取远端。完成后告诉我，由我再次点合并。冲突文件（JSON 列表，仅作路径）：'+JSON.stringify(conflict));return {ok:true};})}>让 Agent 解决冲突</button></section>:null}
+      {conflict.length?<section className="workspace-conflict" role="alert"><strong>合并有冲突，原项目未改动</strong><ul>{conflict.map(f=><li key={f}><button type="button" className="detail-link" onClick={()=>openChanges(task.id,f)} aria-label={'查看冲突文件 '+f}>{f}</button></li>)}</ul><p>点文件名可回到当前副本核对差异。合并已中止，可让原岗位在副本中处理后再尝试合并。</p><button className="btn sm" disabled={working||finished} onClick={()=>void run(async()=>{await sendPrompt(task.id,'请仅在当前登记的工作副本中解决本次合并冲突。先把项目基准分支重新合并进当前任务分支，解决冲突后在副本里提交。禁止修改原项目工作目录、切换原项目分支、推送或拉取远端。完成后告诉我，由我再次点合并。冲突文件（JSON 列表，仅作路径）：'+JSON.stringify(conflict));return {ok:true};})}>让 Agent 解决冲突</button></section>:null}
       <div className="changes-actions">
         {!finished?<button className="btn danger sm" disabled={working} onClick={async()=>{if(await confirmDialog({title:'丢弃任务',ok:'丢弃任务',danger:true,body:<p>删除本任务的工作副本{copy?'和影子快照':'与任务分支'}，副本中的改动将丢失。原项目文件不受影响。</p>}))void run(()=>api.discardWorkspace(task.id));}}>丢弃任务…</button>:null}
         {!remote ? <button className="btn ghost sm" disabled={working} onClick={()=>void run(async()=>{await platform.openWorkspace(task.id);return {ok:true};})}>在资源管理器中打开</button> : null}

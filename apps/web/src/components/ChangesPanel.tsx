@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Role, type DiffComment, type Task, type WorkspaceChanges, type WorkspaceFileDiff } from '@aic/protocol';
 import { api, useApp } from '../state/app';
 import { useStore } from '../state/store';
@@ -56,6 +56,8 @@ export function ChangesPanel({ task, changes, error, refresh }: { task: Task; ch
   const [needOutdatedConfirm, setNeedOutdatedConfirm] = useState(false);
   const [roleName, setRoleName] = useState<string | null>(null);
 
+  const fileHeading = useRef<HTMLElement>(null);
+  const missingFile = useRef<HTMLParagraphElement>(null);
   const focus = useStore(changeFocus, s => s?.taskId === task.id ? s : null);
   const isolated = ['worktree', 'copy'].includes(task.workspace?.kind ?? '');
   const ready = task.workspace?.state === 'ready';
@@ -76,9 +78,14 @@ export function ChangesPanel({ task, changes, error, refresh }: { task: Task; ch
   useEffect(() => {
     if (!focus) return;
     setScope('task'); setTablePath(null);
-    if (focus.path) setChoice({ path: focus.path, reported: true });
+    if (focus.path) {
+      setChoice({ path: focus.path, reported: true });
+      const target = fileHeading.current ?? missingFile.current;
+      if (!target && !error && ready && isolated) return;
+      target?.focus();
+    }
     changeFocus.set(current => current === focus ? null : current);
-  }, [focus]);
+  }, [focus, changes, error, ready, isolated]);
 
   useEffect(() => {
     let live = true;
@@ -391,7 +398,7 @@ export function ChangesPanel({ task, changes, error, refresh }: { task: Task; ch
     ) : null}
 
     {!showTable && comments.length > 0 && <ReviewSummary taskId={task.id} comments={comments} onRefresh={reread} />}
-    {changes && requested && !selected ? <p className="changes-note" role="status">{requested.reported ? '该文件尚未出现在实际改动中。' : '所选文件已不在当前改动中。'}可以刷新或从列表选择文件。</p> : null}
+    {changes && requested && !selected ? <p ref={missingFile} tabIndex={-1} className="changes-note" role="status">{requested.reported ? '该文件尚未出现在实际改动中。' : '所选文件已不在当前改动中。'}可以刷新或从列表选择文件。</p> : null}
     {!changes ? <p className="changes-note" role="status">正在读取实际改动…</p> : !changes.files.length ? <p className="changes-note">工作副本没有改动。</p> : <>
       <ul className="changes-files" aria-label="改动文件">{changes.files.map(f => {
         const fileCount = comments.filter(c => c.filePath === f.path && c.status !== 'resolved').length;
@@ -401,7 +408,7 @@ export function ChangesPanel({ task, changes, error, refresh }: { task: Task; ch
           <span className="change-stats">{f.tooLarge ? '文件过大' : f.binary ? '二进制' : <><span className="stat-add">+{f.added}</span> <span className="stat-del">−{f.removed}</span></>}</span>
         </button></li>;
       })}</ul>
-      {current ? <section className="change-detail" aria-label="文件差异"><div className="change-file-head"><strong>{selected}</strong>{!showTable && <button type="button" className="btn sm ghost" disabled={busy || !!error || task.workspace?.largeFiles?.includes(current.oldPath ?? current.path)} onClick={() => void restore()}>{restoring ? '正在还原…' : '还原文件'}</button>}</div>
+      {current ? <section ref={fileHeading} tabIndex={-1} className="change-detail" aria-label="文件差异"><div className="change-file-head"><strong>{selected}</strong>{!showTable && <button type="button" className="btn sm ghost" disabled={busy || !!error || task.workspace?.largeFiles?.includes(current.oldPath ?? current.path)} onClick={() => void restore()}>{restoring ? '正在还原…' : '还原文件'}</button>}</div>
         {/\.(csv|tsv)$/i.test(current.path) && <div className="review-toolbar">
           <div className="work-view-switch" role="group" aria-label="文件查看方式">
             <button type="button" aria-pressed={!showTable} onClick={() => setTablePath(null)}>文本差异</button>

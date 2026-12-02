@@ -368,3 +368,10 @@
 .project-settings input,.project-settings select,.project-settings textarea{padding:8px;border:1px solid var(--line);border-radius:6px;background:var(--bg-2);color:inherit;font:inherit}
 .permission-table-wrap{overflow-x:auto;margin:16px 0}.permission-table{width:100%;border-collapse:collapse;min-width:760px}.permission-table th,.permission-table td{padding:8px;text-align:left;border-bottom:1px solid var(--line)}.permission-table input{width:100%;min-width:130px}.permission-table tr:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .nt-page .attn-note { color: var(--attn); padding: 10px; border: 1px solid var(--attn); border-radius: 6px; background: var(--attn-weak); }
+
+.project-return-target, .reclaim-list { overflow-wrap: anywhere; }
+.reclaim-list { list-style: none; margin: 0; padding: 0; }
+.reclaim-list li { display: flex; gap: .6rem; align-items: center; justify-content: space-between; padding: .6rem 0; border-bottom: 1px solid var(--line); }
+.reclaim-list label { display: flex; align-items: center; gap: .6rem; min-height: 44px; min-width: 0; }
+.reclaim-list small { display: block; margin-top: .25rem; color: var(--fg-2); }
+.reclaim-list button { flex: none; }

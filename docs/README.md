@@ -45,6 +45,7 @@
 | [acceptance/review-ranges.md](acceptance/review-ranges.md) | 区间批注、版本已阅、修订对照与摘要导出的双端验收 |
 | [acceptance/review-turn-tables.md](acceptance/review-turn-tables.md) | 最近完成轮、累计改动和配表只读预览的桌面及配对窄屏验收 |
 | [acceptance/workbench-review-2026-12-01.md](acceptance/workbench-review-2026-12-01.md) | 全工作台复审、问题单、冻结源码门禁与配对窄屏 Edge 证据 |
+| [acceptance/workbench-b.md](acceptance/workbench-b.md) | 工作副本预览、回收复核与跨项目返回任务 |
 | [acceptance/step-2.6.md](acceptance/step-2.6.md) | 三种发言规则、权限继承、父任务取消、侧聊隔离及独立复审的离线浏览器证据 |
 | [acceptance/orca-batch-1.md](acceptance/orca-batch-1.md) | Orca 第一批合入验收：讨论室直达子任务 Diff 行级意见回传、文件再变更过时告警、并行看板岗位标识与「待你决定」聚合 |
 | [acceptance/step-2.5.md](acceptance/step-2.5.md) | 常驻岗位、四分类记忆、技能提案和团队模板的离线门禁、浏览器验收及独立复审 |
@@ -132,3 +133,10 @@
 - [ISSUE-0216 窄屏审阅按钮位移](issues/ISSUE-0216-review-mode-layout-shift.md)
 - [ISSUE-0217 修订对照的旧摘录资格](issues/ISSUE-0217-review-quote-eligibility.md)
 - [ISSUE-0218 Edge 多标签验收等待](issues/ISSUE-0218-edge-review-background-tab.md)
+
+### 2026-12-03 工作台 B 问题单
+
+- [ISSUE-0219 到期清理可能移除交付后又被修改的副本](issues/ISSUE-0219-workspace-retention-data.md)
+- [ISSUE-0224 回收检查无任务的已登记项目](issues/ISSUE-0224-workspace-registered-project.md)
+- [ISSUE-0225 回收预览与工件收据的并发核对](issues/ISSUE-0225-workspace-artifact-reclaim-race.md)
+- [ISSUE-0229 刷新副本清单与项目弹框就绪](issues/ISSUE-0229-edge-workbench-settle.md)

@@ -1,6 +1,7 @@
 // 侧栏：品牌、新建任务、等你处理、搜索、导航、项目 / 分组列表、连接状态与主题切换。
 import { useEffect, useMemo, useState, type DragEvent } from 'react';
 import { FeatureKey, type AttentionItem, type AttentionSummary, type Group, type Project, type Task } from '@aic/protocol';
+import { ProjectSwitch } from './project-switch';
 import { RoleRosterButton } from './role-roster';
 import { Icon } from './Icon';
 import { AgentBadge, Dialog, StatusMark, confirmDialog, nameDialog, openMenu, toastErrorOf, useAgentName } from './ui';
@@ -148,6 +149,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
         <a className="sb-item" href="#/settings" aria-current={isCur('settings') ? 'page' : undefined} aria-label="设置"><Icon name="gear" /><span className="sb-label">设置</span></a>
       </nav>
 
+      <ProjectSwitch taskId={route.page === 'task' ? route.taskId : undefined} />
       {hello?.features[FeatureKey.RoleLearning]&&<RoleRosterButton/>}
       <div className="sb-section">
         <div className="seg-mini" role="radiogroup" aria-label="任务的归类方式"
@@ -243,7 +245,7 @@ function Section({ sec, open, onToggle, view, projects, groups, currentTaskId }:
       onDrop={canDrop ? onDrop : undefined}>
       <div className="proj-head">
         <button type="button" className="proj-toggle" aria-expanded={open} onClick={onToggle}
-          title={sec.project ? `${sec.project.path}${sec.project.isGit ? '（git 仓库）' : ''}` : undefined}>
+          title={sec.project ? `${sec.name}${sec.project.isGit ? '（Git 项目）' : ''}` : undefined}>
           <Icon name="right" className="chev" /><Icon name={icon} className="fold" />
           <span className="pn">{sec.name}</span><span className="count">{sec.list.length}</span>
         </button>

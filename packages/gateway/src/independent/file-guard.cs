@@ -60,7 +60,7 @@ public sealed class AicFileGuard : IDisposable {
         return value.Substring(4).TrimEnd('\\');
     }
     static SafeFileHandle Open(string path, bool directory, bool write, bool create) {
-        SafeFileHandle handle = CreateFileW(path, directory ? Attributes : Read | (write ? Delete : 0), create ? 0U : 1U,
+        SafeFileHandle handle = CreateFileW(path, (directory ? Attributes : Read) | (write ? Delete : 0), create ? 0U : 1U,
             IntPtr.Zero, create ? 1U : 3U, Reparse | BackupSemantics, IntPtr.Zero);
         if (handle.IsInvalid) { int error = Marshal.GetLastWin32Error(); handle.Dispose(); WinError(error); }
         try {
@@ -293,6 +293,68 @@ public sealed class AicFileGuard : IDisposable {
             if (oldStream != null) oldStream.Dispose(); if (original != null) original.Dispose();
             if (inputStream != null) inputStream.Dispose(); if (input != null) input.Dispose();
             foreach (SafeFileHandle handle in held) handle.Dispose();
+        }
+    }
+    static void NoDirectoryStreams(SafeFileHandle handle) {
+        IntPtr data = Marshal.AllocHGlobal(65536);
+        try {
+            // 没有备用数据流的 NTFS 目录返回 ERROR_HANDLE_EOF。任何其他结果均保留。
+            if (GetFileInformationByHandleEx(handle, 7, data, 65536) || Marshal.GetLastWin32Error() != 38) throw Error("forbidden");
+        } finally { Marshal.FreeHGlobal(data); }
+    }
+    static void RemoveEmptyDirectory(string name) {
+        using (SafeFileHandle handle = Open(name, true, true, false)) {
+            NoDirectoryStreams(handle);
+            // 目录已有新增条目时内核拒绝删除，绝不递归清除。
+            Disposition(handle, true);
+        }
+    }
+    // 安全回收只处理已移到私有临时位置的副本。先逐一锁定并核对所有文件，再一次标记删除。
+    public void ReclaimFiles(string[] names, string[] hashes, string[] dirs) {
+        if (!managed || !Regex.IsMatch(Path.GetFileName(root), @"^reclaim_[0-9a-f-]{36}$") || names.Length != hashes.Length || names.Length + dirs.Length > 20001)
+            throw Error("forbidden");
+        List<KeyValuePair<string, SafeFileHandle>> parents = new List<KeyValuePair<string, SafeFileHandle>>();
+        List<FileStream> streams = new List<FileStream>();
+        int marked = 0;
+        bool verified = false;
+        try {
+            NoDirectoryStreams(roots[roots.Count-1]);
+            Array.Sort(dirs, (a,b)=>a.Length.CompareTo(b.Length));
+            foreach (string dir in dirs) {
+                string target = Target(dir, true);
+                SafeFileHandle parent = Open(target, true, false, false);
+                parents.Add(new KeyValuePair<string,SafeFileHandle>(target,parent));
+                NoDirectoryStreams(parent);
+            }
+            foreach (string name in names) {
+                // 仅此私有暂存树的顶层 .git 指针，单独按已核实的原始字节删除。
+                string target = name == ".git" ? Path.Combine(root, ".git") : Target(name, true);
+                SafeFileHandle handle = Open(target, false, true, false);
+                try {
+                    DefaultStreamOnly(handle);
+                    FileStream stream = new FileStream(handle, FileAccess.Read);
+                    streams.Add(stream);
+                    if (StreamHash(stream) != hashes[streams.Count - 1]) throw Error("conflict");
+                } catch { handle.Dispose(); throw; }
+            }
+            foreach (FileStream stream in streams) { Disposition(stream.SafeFileHandle, true); marked++; }
+            verified = true;
+        } catch {
+            for (int i=0; i<marked; i++) Disposition(streams[i].SafeFileHandle, false);
+            throw;
+        } finally {
+            foreach (FileStream stream in streams) stream.Dispose();
+            if (!verified) foreach (var parent in parents) parent.Value.Dispose();
+        }
+        try {
+            for (int i=parents.Count-1; i>=0; i--) {
+                parents[i].Value.Dispose();
+                RemoveEmptyDirectory(parents[i].Key);
+            }
+            roots[roots.Count-1].Dispose();
+            RemoveEmptyDirectory(root);
+        } finally {
+            foreach (var parent in parents) parent.Value.Dispose();
         }
     }
     public SearchResult Search(string[] paths, string query, bool caseSensitive, int maxMatches) {

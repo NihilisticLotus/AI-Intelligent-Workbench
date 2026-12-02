@@ -14,6 +14,11 @@ export function projectRoutes(s: Services) {
   r.delete('/environments/:id', (c) => { deleteEnvironment(s.db, c.req.param('id')); return c.json({ ok: true }); });
 
   r.get('/projects', (c) => c.json({ items: s.projects.list(), nextCursor: null }));
+  r.get('/projects/:id/workspace-reclaims',async c => {
+    const id = c.req.param('id');
+    s.projects.get(id);
+    return c.json(await s.workspaces.listReclaims(id));
+  });
   r.get('/projects/:id/rules',c=>c.json(s.tasks.permissions.get(c.req.param('id'))));
   r.put('/projects/:id/rules', async (c) => {
     const id = c.req.param('id');

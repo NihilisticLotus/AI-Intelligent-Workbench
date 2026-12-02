@@ -1,7 +1,7 @@
 // 工作区只由登记记录寻址；任务副本与原项目之间不建立链接。
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream, type Stats } from 'node:fs';
-import { copyFile, lstat, mkdir, readFile, readdir, realpath, rm, writeFile, chmod, mkdtemp, rmdir } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, readFile, readdir, realpath, rm, writeFile, chmod, mkdtemp, rmdir, rename } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
@@ -9,6 +9,8 @@ import { Errors } from './util';
 import { WorkspaceRetention, WorkspaceOperationRecord, WorkspaceRecord, WorkspaceRequest, type MergeWorkspaceBody, type WorkspaceOperationResult, type WorkspaceChange, type WorkspaceChanges, type WorkspaceFile, type WorkspaceFileDiff } from '@aic/protocol';
 import type { Db } from './db';
 import { Git, GitError } from './git';
+import { countReclaimChanges, reclaimContent, reclaimInventory, RECLAIM_BYTE_LIMIT, RECLAIM_ENTRY_LIMIT } from './workspace-reclaim';
+import type { WorkspaceReclaimList, WorkspaceReclaimPreview } from '@aic/protocol';
 import { IndependentCommandExecutor } from './independent/commands';
 import { WorkspaceTransferReply, type WorkspaceTransferItem } from '@aic/protocol';
 import type { WorkspaceFileReviewBody, WorkspaceFileReviewResult, WorkspaceFileReviews, WorkspaceTablePreview } from '@aic/protocol';
@@ -146,6 +148,7 @@ function equivalent(a: WorkspaceFile[], b: WorkspaceFile[]) {
 }
 
 export class WorkspaceManager {
+  private reclaimTickets = new Map<string, { device: string; task: string; digest: string; expires: number }>();
   private projectOperations = new Set<string>();
   private pending = new Map<string, Promise<unknown>>();
   private changesCache = new Map<string, { fingerprint: string; until: number; value: { result: WorkspaceChanges; tree: string } }>();
@@ -178,7 +181,7 @@ export class WorkspaceManager {
     // 保留目录已从改动和快照排除，说明写入只需与其他说明写入及清理串行。
     return this.exclusive('artifacts:'+taskId, async () => {
       const record = await this.checkedRecord(taskId);
-      if (record.state !== 'ready') return;
+      if (record.state !== 'ready' || record.reclaimMove) return;
       const artifacts = new Map(files);
       for (const name of artifacts.keys()) {
         if (name !== '.aic/TASK.md' && !/^\.aic\/handoffs\/[1-9]\d*\.(json|md)$/.test(name)) fail('workspace.path','工作台说明文件名无效。');
@@ -288,7 +291,7 @@ export class WorkspaceManager {
   }
   async runtimePath(taskId: string): Promise<string> {
     const record = await this.checkedRecord(taskId);
-    if (record.state !== 'ready') return fail('workspace.state', '工作副本尚未准备好，不能启动任务。');
+    if (record.state !== 'ready' || record.reclaimMove) return fail('workspace.state', '工作副本尚未准备好，不能启动任务。');
     return record.path;
   }
   private options(record: WorkspaceRecord) {
@@ -1101,16 +1104,16 @@ export class WorkspaceManager {
     const a=new Map(before.map(f=>[f.path,f.hash])), b=new Map(after.map(f=>[f.path,f.hash]));
     return [...new Set([...a.keys(),...b.keys()])].filter(name=>a.get(name)!==b.get(name)).sort();
   }
-  private async guardedTransfer(root: string, files:WorkspaceTransferItem[], temporary: string) {
+  private async guardedTransfer(root: string, files:WorkspaceTransferItem[], temporary: string, directories?:string[]) {
     const privateRoot=await this.root();
     const request=path.join(temporary,randomUUID()+'.json');
     const quote=(s:string)=>"'"+s.replaceAll("'","''")+"'";
     const host=fileURLToPath(new URL('./workspace-transfer.ps1',import.meta.url));
     const guard=fileURLToPath(new URL('./independent/file-guard.cs',import.meta.url));
     const bootstrap=`& ([scriptblock]::Create([IO.File]::ReadAllText(${quote(host)},[Text.Encoding]::UTF8))) ${quote(request)} ${quote(guard)}`;
-    await writeFile(request,JSON.stringify({root,protectedRoot:privateRoot,managed:isInside(privateRoot,root),files}),{flag:'wx',mode:0o600});
+    await writeFile(request,JSON.stringify({root,protectedRoot:privateRoot,managed:isInside(privateRoot,root),files,reclaim:!!directories,directories}),{flag:'wx',mode:0o600});
     const executor=new IndependentCommandExecutor(privateRoot);
-    const result=await executor.run({program:path.join(process.env.SystemRoot??'C:\\Windows','System32/WindowsPowerShell/v1.0/powershell.exe'),args:['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-EncodedCommand',Buffer.from(bootstrap,'utf16le').toString('base64')],timeoutMs:120000,maxOutputBytes:1024*1024},{cwd:root});
+    const result=await executor.run({program:path.join(process.env.SystemRoot??'C:\\Windows','System32/WindowsPowerShell/v1.0/powershell.exe'),args:['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-EncodedCommand',Buffer.from(bootstrap,'utf16le').toString('base64')],timeoutMs:120000,maxOutputBytes:1024*1024},{cwd:directories ? temporary : root});
     if(result.reason!=='completed'||result.exitCode!==0)fail('workspace.recovery','文件操作被中断；已保留恢复材料，请先核对目录。');
     let reply;
     try {reply=WorkspaceTransferReply.parse(JSON.parse(result.stdout));}catch{fail('workspace.recovery','文件宿主未完整返回结果，已保留恢复材料。');}
@@ -1277,6 +1280,12 @@ export class WorkspaceManager {
       const collisions=ignored.filter(file=>changed.some(p=>samePath(p,file)||isInside(p,file)||isInside(file,p)));
       if(collisions.length) return {status:'dirty',files:collisions};
       const original={cwd:record.projectPath};
+      // 压缩合并不保留任务提交父链。记录已交付分支头，回收时才能识别用户后来创建的提交。
+      record.deliveredHead = taskHead;
+      // Git 的文本过滤可能把不同的原始字节判为相同。无法取得有界凭据时仍允许交付，回收会保留副本。
+      try { record.deliveredContent = await this.captureDelivery(record,taskHead); }
+      catch { record.deliveredContent = null; }
+      this.save(record);
       const pending={...this.operationRecord(taskId,'pending'),beforeCommit:before,strategy:body.strategy,changedFiles:changed,
         pending:{kind:'merge' as const,headBefore:before,expectedTree:(await this.git.checked(['rev-parse',taskHead+'^{tree}'],opts)).toString().trim()}};
       // 先登记意图；提交已产生而最终登记失败时，重启只核对提交并补记录，不重写项目。
@@ -1337,6 +1346,9 @@ export class WorkspaceManager {
       } catch { console.warn('[workspace] 本轮比较的临时对象暂时无法清理，下次启动将重试。'); }
     }
     const unresolved:string[]=[];
+    for (const {task_id} of this.db.all<{task_id:string}>("SELECT task_id FROM workspace_records WHERE json_extract(record_json,'$.reclaimMove') IS NOT NULL")) {
+      try { await this.recoverReclaim(this.get(task_id)!); } catch { unresolved.push(task_id); }
+    }
     for(const {task_id:id} of this.db.all<{task_id:string}>('SELECT task_id FROM workspace_operations')) {
       const operation=this.operation(id);
       if(!operation)continue;
@@ -1378,14 +1390,306 @@ export class WorkspaceManager {
     const value=WorkspaceRetention.parse(input);
     this.db.run("INSERT INTO meta(key,value) VALUES('workspace_retention',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",JSON.stringify(value));return value;
   }
-  async cleanup(beforeRemove: (id: string) => Promise<boolean> = async()=>true, at=Date.now()) {
+  async listReclaims(projectId: string): Promise<WorkspaceReclaimList> {
+    const rows = this.db.all<WorkspaceReclaimList['items'][number]>(`SELECT t.id AS taskId, t.title,
+      t.workspace_kind AS kind, CASE
+      WHEN json_extract(w.record_json,'$.state') <> 'ready' OR json_extract(w.record_json,'$.reclaimMove') IS NOT NULL THEN 'unavailable'
+      WHEN json_extract(o.record_json,'$.state') IN ('applied','merged','rolled_back','discarded') THEN 'finished'
+      ELSE 'active' END AS state
+      FROM tasks t JOIN workspace_records w ON t.id=w.task_id LEFT JOIN workspace_operations o ON t.id=o.task_id
+      WHERE t.project_id=? AND t.workspace_kind IN ('copy','worktree') ORDER BY t.updated_at DESC, t.id`, projectId);
+    const keys = await this.tablePrivacy?.secrets.forStableRedaction(rows.map(row => row.title).join('\n')) ?? [];
+    return { items:rows.map(row => ({ ...row, title: hideWorkspacePaths(new HandoffRedactor([...keys, ...(this.tablePrivacy?.sessionSecrets(row.taskId) ?? [])]).text(row.title)) })) };
+  }
+
+  /** 同一工作副本按实际运行目录识别。一个仓库里的另一份独立工作树不占用目标目录。 */
+  private async checkoutOccupied(record: WorkspaceRecord, active: (id: string) => boolean, parked?:string) {
+    const projectReason='另一个已登记项目使用此目录或其中的子目录，请在项目列表核对。';
+    const taskReason='同一份副本有任务、会话或审批占用，请先查看关联任务。';
+    const within = (candidate:string) => [record.path,parked].some(root=>root && (samePath(root,candidate) || isInside(root,candidate)));
+    for (const project of this.db.all<{path:string}>('SELECT path FROM projects')) {
+      if (within(project.path)) return projectReason;
+      try { if (within(await realpath(project.path))) return projectReason; }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    }
+    const rows = this.db.all<{id:string; status:string; cwd:string|null; registered:string|null; dependent:number}>(`
+      SELECT t.id,t.status,CASE WHEN t.workspace_kind IN ('worktree','copy') THEN t.workspace_path ELSE p.path END AS cwd,
+      json_extract(w.record_json,'$.path') AS registered,
+      (EXISTS(SELECT 1 FROM approvals a WHERE a.task_id=t.id AND a.status='pending') OR
+       EXISTS(SELECT 1 FROM sessions s WHERE s.task_id=t.id AND s.status='active')) AS dependent
+      FROM tasks t LEFT JOIN projects p ON p.id=t.project_id LEFT JOIN workspace_records w ON w.task_id=t.id`);
+    if (!rows.some(row=>row.id===record.taskId)) return taskReason;
+    for (const row of rows) {
+      const live = active(row.id) || !!row.dependent || ['running','waiting','queued'].includes(row.status);
+      if (row.id === record.taskId) {
+        if (live || !['merged','discarded'].includes(row.status)) return taskReason;
+        continue;
+      }
+      if (!live && ['merged','discarded'].includes(row.status)) continue;
+      for (const cwd of new Set([row.cwd,row.registered].filter((p): p is string => !!p))) {
+        if (within(cwd)) return taskReason;
+        // 空闲任务的下一轮也可能沿目录联接使用这份副本。解析失败时保留，避免误判。
+        const resolved = await realpath(cwd);
+        if (within(resolved)) return taskReason;
+      }
+      if (live && !row.cwd && !row.registered) return taskReason;
+    }
+    return active(record.taskId) ? taskReason : null;
+  }
+
+  private async deliveredTree(record:WorkspaceRecord,head:string) {
+    const listing = await this.git.checked(['ls-tree','-r','-z',head],this.options(record));
+    return listing.toString().split('\0').filter(Boolean).map(line=>{
+      const match = /^(?:100644|100755) blob [a-f0-9]+\t([\s\S]+)$/.exec(line);
+      if (!match) return fail('workspace.recovery','副本包含无法安全核对的 Git 条目。');
+      return workspaceRelative(match[1]!);
+    });
+  }
+
+  /** 交付凭据只需要提交树声明的文件；后台仍可单独写入工作台说明。回收预览另核对完整副本。 */
+  private async captureDelivery(record:WorkspaceRecord,head:string) {
+    const names=await this.deliveredTree(record,head);
+    if (names.length > RECLAIM_ENTRY_LIMIT) return null;
+    const files=new Map<string,string>();
+    let bytes=0;
+    for (const name of names) {
+      const absolute=await safePath(record.path,name), stat=await lstat(absolute);
+      bytes+=stat.size;
+      if (bytes > RECLAIM_BYTE_LIMIT) return null;
+      files.set(name,(await hashFile(record.path,name,absolute,stat)).hash);
+    }
+    return reclaimContent(files,names);
+  }
+
+  private async inspectReclaim(taskId: string, active: (id:string) => boolean) {
+    const blocked = (status: WorkspaceReclaimPreview['status'], reason: string, changedCount = 0) =>
+      ({ taskId, status, reason, changedCount, revision:null, disk:null, record:null } as const);
+    try {
+      const operation = this.operation(taskId);
+      if (operation?.removedAt != null) return blocked('unavailable','副本已回收，任务历史和操作记录仍可查看。');
+      if (!operation || !['merged','applied','rolled_back','discarded'].includes(operation.state))
+        return blocked('busy','这个任务还没有可回收的已交付副本。');
+      const record = await this.checkedRecord(taskId);
+      if (record.state !== 'ready' || record.reclaimMove || operation.state === 'discarded') return blocked('unavailable','上次操作未完成或缺少交付凭据，已保留副本。');
+      const occupant=await this.checkoutOccupied(record,active);
+      if (occupant) return blocked('busy',occupant);
+      const expected = new Map<string,string|null>(), modified = new Set<string>();
+      let tracked:string[] = [];
+      if (record.kind === 'worktree') {
+        if (!record.deliveredHead || !record.deliveredContent || !operation.mergeCommit)
+          return blocked('unavailable','交付时未记录完整的分支与文件字节凭据，已保留副本。');
+        const opts = this.options(record);
+        if (await this.head(record.path) !== record.deliveredHead || await this.currentBranch(record.path) !== record.branch)
+          return blocked('dirty','分支或提交在交付后发生变化，已保留副本。',1);
+        const registered = (await this.git.checked(['worktree','list','--porcelain','-z'], {cwd:record.projectPath})).toString().split('\0\0').find(block =>
+          block.split('\0').includes('branch refs/heads/' + record.branch));
+        if (!registered || !samePath(path.resolve(registered.split('\0')[0]!.slice(9)),record.path) ||
+            registered.split('\0').some(line => /^(?:locked|prunable)(?: |$)/.test(line))) return blocked('unavailable','Git 登记已锁定或无法核实副本身份。');
+        tracked = await this.deliveredTree(record,record.deliveredHead);
+        for (const name of tracked) expected.set(name,null);
+        const index = path.join(await this.root(),'reclaim-index-' + randomUUID());
+        try {
+          const temporary = { ...opts, env:{ GIT_INDEX_FILE:index } };
+          await this.git.checked(['read-tree',record.deliveredHead],temporary);
+          // 新索引没有用户的 assume-unchanged/skip-worktree 标记或旧的 stat 缓存。
+          for (const options of [temporary,opts]) {
+            const args = options === temporary ? [] : ['--cached',record.deliveredHead];
+            const changed = await this.git.checked(['diff','--name-only','--no-renames','-z',...args],options);
+            for (const name of changed.toString().split('\0').filter(Boolean)) modified.add(name);
+          }
+        } finally { await rm(index,{force:true}); await rm(index+'.lock',{force:true}); }
+        for (const file of record.sourceFiles) if (!expected.has(file.path)) expected.set(file.path,file.hash);
+      } else {
+        if (!record.gitDir || !record.snapshotAfter || !record.baseRef) return blocked('unavailable','缺少复制副本的交付凭据。');
+        const shadowHead = (await this.git.checked(['rev-parse','--verify','refs/heads/aic/snapshots'],this.options(record))).toString().trim();
+        if (shadowHead !== record.snapshotAfter) return blocked('unavailable','影子快照身份发生变化。');
+        for (const file of record.sourceFiles) expected.set(file.path,file.hash);
+        const delivered = new Map(operation.appliedFiles.map(file=>[file.path,file.hash]));
+        for (const name of operation.changedFiles) {
+          const hash = delivered.get(name);
+          if (hash) expected.set(name,hash); else expected.delete(name);
+        }
+      }
+      for (const receipt of this.db.all<{path:string; hash:string}>('SELECT path,hash FROM workspace_artifacts WHERE task_id=?',taskId))
+        if (!expected.has(receipt.path)) expected.set(receipt.path,receipt.hash);
+      const disk = await reclaimInventory(record.path, record.kind==='worktree', fileInfo);
+      const count = countReclaimChanges(disk,expected,modified);
+      if (count) return blocked('dirty','发现交付清单以外的改动，已保留副本。',count);
+      if (record.deliveredContent && record.deliveredContent !== reclaimContent(disk.files,tracked))
+        return blocked('dirty','文件的实际字节与交付时不同，已保留副本。',1);
+      const latestOccupant=await this.checkoutOccupied(record,active);
+      if (latestOccupant) return blocked('busy',latestOccupant);
+      const version = createHash('sha256').update(JSON.stringify([taskId,record.createdAt,record.path,record.deliveredHead,
+        record.snapshotAfter,operation.state,operation.finishedAt,operation.mergeCommit,disk.digest])).digest('hex');
+      return { taskId,status:'ready' as const,reason:'可回收。任务与操作记录保留，回收后无法再用此副本撤销合并或应用。',
+        changedCount:0,revision:version,disk:disk.digest,record };
+    } catch { return blocked('unavailable','无法完整核对登记、文件或占用状态，已保留副本。'); }
+  }
+
+  async previewReclaim(taskId: string, device: string, active: (id:string) => boolean): Promise<WorkspaceReclaimPreview> {
+    // 与确认、到期回收保持同一锁序，等工件的新文件及其数据库收据一起可见。
+    const { disk: _disk, record: _record, ...result } = await this.exclusive('artifacts:'+taskId,
+      ()=>this.exclusive(taskId,()=>this.inspectReclaim(taskId,active)));
+    if (!result.revision) return result;
+    const at = Date.now(), revision = randomUUID();
+    for (const [key,item] of this.reclaimTickets) if (item.expires <= at) this.reclaimTickets.delete(key);
+    if (this.reclaimTickets.size >= 1024) this.reclaimTickets.delete(this.reclaimTickets.keys().next().value!);
+    this.reclaimTickets.set(revision, {task:taskId,device,digest:result.revision,expires:at + 5 * 60_000});
+    return { ...result,revision };
+  }
+
+  reclaimTicket(taskId:string, device:string, revision:string) {
+    if (this.operation(taskId)?.removedAt != null) throw Errors.conflict('副本已回收，任务历史和操作记录仍可查看。');
+    const ticket = this.reclaimTickets.get(revision);
+    if (!ticket || ticket.task !== taskId || ticket.device !== device || ticket.expires <= Date.now())
+      throw Errors.conflict('回收预览已失效，请在此设备上重新预览。');
+    return ticket;
+  }
+
+  private async reclaimLocations(record: WorkspaceRecord) {
+    const move = record.reclaimMove;
+    if (!move || !samePath(record.path,await this.location(record)) ||
+        !samePath(record.projectPath,await realpath(record.projectPath))) return fail('workspace.path','副本回收登记无法核实。');
+    const parked = await this.location({projectId:record.projectId,taskId:'reclaim_'+move.nonce});
+    const present = async (location:string) => {
+      try { await lstat(location); return true; }
+      catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') return false; throw e; }
+    };
+    return {parked,atOriginal:await present(record.path),atPark:await present(parked)};
+  }
+
+  private async moveReclaim(record:WorkspaceRecord, from:string, to:string) {
+    if (record.kind === 'worktree') await this.git.checked(['worktree','move',from,to],{cwd:record.projectPath});
+    else await rename(from,to);
+  }
+
+  private async finishReclaim(record:WorkspaceRecord) {
+    const {parked,atOriginal,atPark} = await this.reclaimLocations(record);
+    if (atOriginal || atPark || record.reclaimMove?.phase !== 'verified') return fail('workspace.changed','副本目录发生变化，保留登记。');
+    if (record.kind === 'worktree') {
+      const ref = 'refs/heads/'+record.branch, opts = {cwd:record.projectPath};
+      if (!record.deliveredHead || !record.branch?.startsWith('aic/'+record.taskId)) return fail('workspace.branch','缺少分支交付凭据。');
+      const blocks = (await this.git.checked(['worktree','list','--porcelain','-z'],opts)).toString().split('\0\0');
+      const registration = blocks.find(block=>block.split('\0').includes('branch '+ref));
+      if (registration) {
+        if (!samePath(path.resolve(registration.split('\0')[0]!.slice(9)),parked) ||
+            !registration.split('\0').includes('HEAD '+record.deliveredHead)) return fail('workspace.changed','分支登记发生变化。');
+        await this.git.checked(['worktree','remove',parked],opts);
+      }
+      const tip = await this.git.run(['rev-parse','--verify','--quiet',ref],opts);
+      if (tip.code === 0) await this.git.checked(['update-ref','-d',ref,record.deliveredHead],opts);
+      else if (tip.code !== 1) throw new GitError('failed','rev-parse',tip.code);
+      for (const checkpoint of this.db.all<{ref:string;oid:string}>('SELECT ref,oid FROM handoff_checkpoints WHERE task_id=?',record.taskId)) {
+        await this.git.checked(['update-ref','-d',checkpoint.ref,checkpoint.oid],opts);
+        this.db.run('DELETE FROM handoff_checkpoints WHERE task_id=? AND ref=?',record.taskId,checkpoint.ref);
+      }
+    } else {
+      const shadow = await this.location(record,'shadow');
+      if (!record.gitDir || !samePath(shadow,record.gitDir)) return fail('workspace.path','影子仓库登记无法核实。');
+      await rm(shadow,{recursive:true,force:true});
+    }
+    this.finishRemoval(record.taskId);
+  }
+
+  private async recoverReclaim(record:WorkspaceRecord) {
+    const {parked,atOriginal,atPark} = await this.reclaimLocations(record);
+    if (!atPark && !atOriginal) return this.finishReclaim(record);
+    if (atPark && atOriginal) return fail('workspace.changed','原位置已有新目录，保留两份副本。');
+    if (atPark) {
+      if (record.reclaimMove?.phase === 'verified') {
+        const disk=await reclaimInventory(parked,record.kind==='worktree',fileInfo);
+        let pointer=false;
+        if (record.kind==='worktree') {
+          try { await lstat(await safePath(parked,'.git')); pointer=true; }
+          catch(e) { if ((e as NodeJS.ErrnoException).code!=='ENOENT') throw e; }
+        }
+        const known = new Set(record.reclaimMove.directories ?? []);
+        if (!pointer && !disk.files.size && [...disk.dirs].every(dir=>known.has(dir))) {
+          await this.clearParked(parked,disk);
+          return this.finishReclaim(record);
+        }
+        // 若最后一刻有新文件而 .git 指针已随核实文件关闭，用双向登记归还剩余内容。
+        if (record.kind==='worktree' && !pointer) {
+          const backlink=(await readFile(path.join(record.worktreeGitDir!,'gitdir'),'utf8')).trim();
+          if (!samePath(path.resolve(backlink),path.join(parked,'.git'))) return fail('workspace.registration','无法核实待恢复工作树的登记。');
+          await writeFile(path.join(parked,'.git'),'gitdir: '+record.worktreeGitDir+'\n',{flag:'wx'});
+        }
+      }
+      await this.moveReclaim(record,parked,record.path);
+    } else if (record.reclaimMove?.phase === 'verified') return fail('workspace.changed','回收中的副本位置发生变化。');
+    delete record.reclaimMove;
+    this.save(record);
+  }
+
+  private async clearParked(parked:string,disk:Awaited<ReturnType<typeof reclaimInventory>>) {
+    const transfers=await safePath(await this.root(),'workspace-transfers',true);
+    await mkdir(transfers,{recursive:true});
+    const temporary=await mkdtemp(path.join(transfers,'reclaim-'));
+    try {
+      const files=[...disk.files].map(([name,hash])=>({path:name,expectedHash:hash,source:null,sourceHash:null}));
+      await this.guardedTransfer(parked,files,temporary,[...disk.dirs]);
+    } finally { await rm(temporary,{recursive:true,force:true}); }
+  }
+
+  private async reclaimVerified(record:WorkspaceRecord,digest:string,active:(id:string)=>boolean) {
+    if (process.platform !== 'win32') return fail('workspace.platform','当前系统缺少安全回收所需的文件保护。');
+    record.reclaimMove = {nonce:randomUUID(),digest,phase:'moving'};
+    this.save(record);
+    try {
+      const {parked,atOriginal,atPark} = await this.reclaimLocations(record);
+      if (!atOriginal || atPark || await this.checkoutOccupied(record,active)) return fail('workspace.busy','副本位置变化或有任务占用。');
+      await this.moveReclaim(record,record.path,parked);
+      const disk = await reclaimInventory(parked,record.kind==='worktree',fileInfo);
+      if (disk.digest !== digest || await this.checkoutOccupied(record,active,parked)) return fail('workspace.changed','副本内容或占用状态发生变化。');
+      if (record.kind === 'worktree') {
+        const pointer = (await readFile(await safePath(parked,'.git'),'utf8')).trim();
+        const backlink = (await readFile(path.join(record.worktreeGitDir!,'gitdir'),'utf8')).trim();
+        if (!pointer.startsWith('gitdir: ') || !samePath(path.resolve(parked,pointer.slice(8)),record.worktreeGitDir!) ||
+            !samePath(path.resolve(backlink),path.join(parked,'.git')) || await this.head(parked) !== record.deliveredHead ||
+            await this.currentBranch(parked) !== record.branch) return fail('workspace.registration','回收中的 Git 登记发生变化。');
+        await this.git.checked(['diff','--cached','--quiet',record.deliveredHead!],{cwd:parked});
+        disk.files.set('.git',(await fileInfo(parked,'.git')).hash);
+      }
+      record.reclaimMove.phase='verified';
+      record.reclaimMove.directories=[...disk.dirs];
+      this.save(record);
+      // 宿主先锁定全部已核实的文件并重算字节哈希，只回收已核实且最终仍为空的目录。
+      await this.clearParked(parked,disk);
+      await this.finishReclaim(record);
+    } catch (error) {
+      try { await this.recoverReclaim(record); } catch { /* 保留迁移登记与未核实内容，重启时继续核对。 */ }
+      if (this.operation(record.taskId)?.removedAt == null) throw error;
+    }
+  }
+
+  async confirmReclaim(taskId:string, device:string, revision:string, active:(id:string)=>boolean) {
+    return this.exclusive('artifacts:'+taskId,()=>this.exclusive(taskId,async()=>{
+      const ticket = this.reclaimTicket(taskId,device,revision);
+      this.reclaimTickets.delete(revision);
+      const state = await this.inspectReclaim(taskId,active);
+      if (state.revision !== ticket.digest || !state.record || !state.disk) throw Errors.conflict(state.record ? '副本已变化，请重新预览。' : state.reason);
+      try { await this.reclaimVerified(state.record,state.disk,active); }
+      catch { throw Errors.conflict('副本发生变化、被占用或回收未完成。请刷新清单重新核对。'); }
+      return { taskId,reclaimed:true as const };
+    }));
+  }
+
+  async cleanup(beforeRemove: (id: string) => Promise<boolean> = async()=>true, at=Date.now(), active:(id:string)=>boolean=()=>false) {
     const cutoff=at-this.retention().days*86400000;
     const rows=this.db.all<{task_id:string}>('SELECT task_id FROM workspace_records');
     const removed:string[]=[],failed:string[]=[];
     for(const row of rows) {
       const operation=this.operation(row.task_id);
       if(!operation || operation.removedAt!==null || !['merged','applied','discarded','rolled_back'].includes(operation.state)||operation.finishedAt>cutoff)continue;
-      try { if(await beforeRemove(row.task_id)){await this.remove(row.task_id);removed.push(row.task_id);} }catch{failed.push(row.task_id);}
+      try {
+        if (!await beforeRemove(row.task_id)) continue;
+        await this.exclusive('artifacts:'+row.task_id,()=>this.exclusive(row.task_id,async()=>{
+          const state=await this.inspectReclaim(row.task_id,active);
+          if (!state.record || !state.disk) { if (state.status === 'unavailable') failed.push(row.task_id); return; }
+          await this.reclaimVerified(state.record,state.disk,active);
+          removed.push(row.task_id);
+        }));
+      } catch { failed.push(row.task_id); }
     }
     return {removed,failed};
   }
@@ -1403,6 +1707,7 @@ export class WorkspaceManager {
   remove(taskId: string): Promise<void> {
     return this.exclusive('artifacts:'+taskId, () => this.exclusive(taskId, async () => {
       const pending = this.get(taskId);
+      if (pending?.reclaimMove) return fail('workspace.recovery','副本回收尚未核对完成，请重启工作台重试。');
       if(pending?.state==='removing') {
         const expected=await this.location(pending);
         if(!samePath(expected,pending.path))fail('workspace.path','清理登记不匹配。');
@@ -1442,8 +1747,15 @@ export class WorkspaceManager {
             if (samePath(shadow, pending.gitDir)) await rm(shadow, { recursive: true, force: true });
           }
           if (pending.kind === 'worktree' && projectExists && pending.branch?.startsWith(`aic/${taskId}`)) {
-            await this.git.run(['worktree', 'prune'], { cwd: pending.projectPath }).catch(() => {});
-            await this.git.run(['branch', '-D', pending.branch], { cwd: pending.projectPath }).catch(() => {});
+            const opts={cwd:pending.projectPath},ref='refs/heads/'+pending.branch;
+            const list=(await this.git.checked(['worktree','list','--porcelain','-z'],opts)).toString();
+            const block=list.split('\0\0').find(item=>samePath(path.resolve(item.split('\0')[0]!.slice(9)),expected));
+            if (block) {
+              const fields=block.split('\0'),head=fields.find(line=>line.startsWith('HEAD '))?.slice(5);
+              if (!head || !fields.includes('branch '+ref)) return fail('workspace.registration','工作树登记发生变化，保留分支。');
+              await this.git.checked(['worktree','remove',expected],opts);
+              await this.git.checked(['update-ref','-d',ref,head],opts);
+            }
           }
           this.finishRemoval(taskId);
           return;
@@ -1475,6 +1787,7 @@ export class WorkspaceManager {
   private finishRemoval(taskId:string) {
     this.db.tx(()=>{
       this.db.run('DELETE FROM workspace_records WHERE task_id=?',taskId);this.hashCaches.delete(taskId);
+      this.db.run('UPDATE tasks SET workspace_path=NULL WHERE id=?',taskId);
       const operation=this.operation(taskId);if(operation)this.saveOperation({...operation,removedAt:Date.now()});
     });this.invalidate(taskId);
   }

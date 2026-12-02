@@ -1,4 +1,5 @@
 import { FeatureKey } from '@aic/protocol';
+import { WorkspaceReclaimEntry } from '../components/workspace-reclaim-dialog';
 import { LongMemoryPanel } from '../components/long-memory-panel';
 import { useEffect, useRef, useState } from 'react';
 import type { AgentKind, ApiError, PermissionRuleDraft, PermissionRuleSet } from '@aic/protocol';
@@ -26,6 +27,7 @@ export function ProjectSettingsPage({projectId, initialRulesError = null}:{proje
   if(!project)return <main className="main"><div className="page"><h1>找不到项目</h1><p>项目可能已被移除。</p></div></main>;
   return <main className="main"><div className="content-scroll"><div className="page project-settings">
     <h1>{project.name} · 项目设置</h1>
+    <section className="set-sec"><h2>工作副本</h2><WorkspaceReclaimEntry projectId={projectId}/></section>
     {learning&&<LongMemoryPanel key={projectId} projectId={projectId}/>}
     {error?<ErrorNotice error={error}/>:null}
     <section className="set-sec" aria-labelledby="project-basic"><h2 id="project-basic">基本信息</h2>

@@ -33,6 +33,10 @@ export const WorkspaceRecord = z.object({
   sourceFiles: z.array(WorkspaceFile), snapshotFiles: z.array(WorkspaceFile).default([]), lfs: z.boolean(),
   state: z.enum(['preparing', 'ready', 'removing', 'failed']), createdAt: z.number(),
   removalRef: z.string().optional(),
+  deliveredHead: z.string().optional(),
+  deliveredContent: z.string().nullable().optional(),
+  reclaimMove: z.object({ nonce: z.string().uuid(), digest: z.string(), phase: z.enum(['moving', 'verified']),
+    directories: z.array(z.string()).max(20000).optional() }).optional(),
 });
 export type WorkspaceRecord = z.infer<typeof WorkspaceRecord>;
 export const WorkspaceChange = z.object({
@@ -99,6 +103,19 @@ export const WorkspaceOperationRecord = z.object({
   pending: z.object({kind:z.enum(['merge','rollback']),headBefore:z.string(),expectedTree:z.string()}).optional(),
 });
 export type WorkspaceOperationRecord = z.infer<typeof WorkspaceOperationRecord>;
+export const WorkspaceReclaimList = z.object({
+  items: z.array(z.object({ taskId: z.string(), title: z.string(), kind: z.enum(['copy','worktree']), state: z.enum(['finished','active','unavailable']) })),
+});
+export type WorkspaceReclaimList = z.infer<typeof WorkspaceReclaimList>;
+export const WorkspaceReclaimPreview = z.object({
+  taskId: z.string(), status: z.enum(['ready','dirty','busy','unavailable']), reason: z.string(),
+  changedCount: z.number().int().nonnegative(), revision: z.string().nullable(),
+});
+export type WorkspaceReclaimPreview = z.infer<typeof WorkspaceReclaimPreview>;
+export const WorkspaceReclaimBody = z.object({ revision: z.string().uuid() }).strict();
+export const WorkspaceReclaimResult = z.object({ taskId: z.string(), reclaimed: z.literal(true) });
+export type WorkspaceReclaimResult = z.infer<typeof WorkspaceReclaimResult>;
+
 export const WorkspaceRetention = z.object({ days: z.number().int().min(1).max(365) }).strict();
 export type WorkspaceRetention = z.infer<typeof WorkspaceRetention>;
 

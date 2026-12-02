@@ -1,5 +1,5 @@
 // 任务、事件、Agent、审批
-import { MergeWorkspaceBody, PrepareWorkspaceBody, RestoreWorkspaceFileBody, MoveQueuedTaskBody, WorkspaceFileReviewBody } from '@aic/protocol';
+import { MergeWorkspaceBody, PrepareWorkspaceBody, RestoreWorkspaceFileBody, MoveQueuedTaskBody, WorkspaceFileReviewBody, WorkspaceReclaimBody } from '@aic/protocol';
 import { Hono } from 'hono';
 import { ApprovalsQuery, CreateTaskBody, EventsQuery, PatchTaskBody, PutTaskDraftBody, TasksQuery, type TaskDraft } from '@aic/protocol';
 import { IndependentTaskOptions, PutIndependentTaskBody, IndependentRecoveryBody, IndependentHistoryQuery, IndependentCheckpointBody } from '@aic/protocol';
@@ -10,7 +10,7 @@ import { taskUsage } from '../usage';
 import { taskFiles } from '../task-files';
 import { AddTaskConstraint, HandoffTarget, HandoffReturnBody } from '@aic/protocol';
 import { previewHandoff } from '../handoff/preview';
-import { confirmRemote, requireLocal } from './access-guard';
+import { auditAccess, confirmRemote, requireLocal } from './access-guard';
 
 export function taskRoutes(s: Services) {
   const r = new Hono<Env>();
@@ -69,6 +69,18 @@ export function taskRoutes(s: Services) {
     return c.json(await s.tasks.finishWorkspace(c.req.param('id'), 'open'));
   });
   r.post('/tasks/:id/workspace/prepare', async (c) => { await readBody(c, PrepareWorkspaceBody); return c.json(await s.tasks.confirmWorkspace(c.req.param('id'))); });
+  r.get('/tasks/:id/workspace/reclaim', async c => {
+    const id = c.req.param('id');
+    s.tasks.getRow(id);
+    return c.json(await s.workspaces.previewReclaim(id,c.get('device').id,s.tasks.workspaceReclaimActive));
+  });
+  r.post('/tasks/:id/workspace/reclaim', async c => {
+    const id = c.req.param('id'), device = c.get('device').id, {revision} = await readBody(c,WorkspaceReclaimBody);
+    s.tasks.getRow(id);
+    s.workspaces.reclaimTicket(id,device,revision);
+    await confirmRemote(c,s,'workspace.reclaim',id);
+    return c.json(await auditAccess(c,s,'workspace.reclaim',id,()=>s.workspaces.confirmReclaim(id,device,revision,s.tasks.workspaceReclaimActive)));
+  });
   r.get('/tasks/:id/changes', async c => { const id = c.req.param('id'); return c.json(await s.tasks.workspaceOperation(id, manager => manager.diff(id))); });
   r.get('/tasks/:id/changes/file', async c => { const id = c.req.param('id'); return c.json(await s.tasks.workspaceOperation(id, manager => manager.fileDiff(id, c.req.query('path') ?? ''))); });
   r.get('/tasks/:id/changes/reviews', async c => {

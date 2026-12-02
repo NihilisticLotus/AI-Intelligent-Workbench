@@ -8,9 +8,14 @@ try {
     Add-Type -TypeDefinition ([IO.File]::ReadAllText($args[1], [Text.Encoding]::UTF8))
     $request = [IO.File]::ReadAllText($args[0], [Text.Encoding]::UTF8) | ConvertFrom-Json
     $guard = New-Object AicFileGuard([string]$request.root, [string]$request.protectedRoot, [bool]$request.managed)
-    foreach ($file in $request.files) {
-        $guard.TransferFile([string]$file.path, [string]$file.expectedHash, [string]$file.source, [string]$file.sourceHash)
-        $completed.Add([string]$file.path)
+    if ($request.reclaim) {
+        $guard.ReclaimFiles([string[]]@($request.files | ForEach-Object { $_.path }), [string[]]@($request.files | ForEach-Object { $_.expectedHash }), [string[]]@($request.directories))
+        foreach ($file in $request.files) { $completed.Add([string]$file.path) }
+    } else {
+        foreach ($file in $request.files) {
+            $guard.TransferFile([string]$file.path, [string]$file.expectedHash, [string]$file.source, [string]$file.sourceHash)
+            $completed.Add([string]$file.path)
+        }
     }
     [Console]::WriteLine((@{ok=$true;files=@($completed.ToArray())}|ConvertTo-Json -Compress))
 } catch {

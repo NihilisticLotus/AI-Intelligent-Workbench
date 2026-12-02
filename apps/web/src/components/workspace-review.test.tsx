@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it } from 'vitest';
-import type { WorkspaceTurnChanges } from '@aic/protocol';
-import { LatestTurnSummary, TableContents } from './workspace-review';
+import type { WorkspaceFileDiff, WorkspaceTurnChanges } from '@aic/protocol';
+import { LatestTurnSummary, TableContents, UnavailableFileDiff } from './workspace-review';
 
 it('最近完成轮明确列出改名和总量，截断清单没有回传或改写入口', () => {
   const summary: WorkspaceTurnChanges = {
@@ -43,4 +43,17 @@ it('不可预览文件向制作人显示服务端原因，空表不会冒充读�
   expect(unavailable).toContain('文件超过预览上限');
   expect(unavailable).not.toContain('<table');
   expect(empty).toContain('配表为空');
+});
+
+it('受保护配表的差异显示隐藏原因，普通二进制和大文件仍能区分', () => {
+  const diff: WorkspaceFileDiff = {
+    file: { path: 'balance.csv', status: 'M', added: 1, removed: 1, binary: false, tooLarge: false, beforeSize: 32, afterSize: 64 },
+    patch: null,
+  };
+  const reason = '配表含有受保护内容，已隐藏文本差异。';
+  const protectedText = renderToStaticMarkup(<UnavailableFileDiff diff={{ ...diff, hiddenReason: reason }} />);
+  expect(protectedText).toContain(reason);
+  expect(protectedText).not.toContain('二进制');
+  expect(renderToStaticMarkup(<UnavailableFileDiff diff={{ ...diff, file: { ...diff.file, binary: true } }} />)).toContain('二进制文件');
+  expect(renderToStaticMarkup(<UnavailableFileDiff diff={{ ...diff, file: { ...diff.file, tooLarge: true } }} />)).toContain('文件过大');
 });

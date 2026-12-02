@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { Task, WorkspaceTablePreview, WorkspaceTurnChanges } from '@aic/protocol';
+import type { Task, WorkspaceFileDiff, WorkspaceTablePreview, WorkspaceTurnChanges } from '@aic/protocol';
 import { changeLabels } from '../lib/workspace-diff';
 import { api, useApp } from '../state/app';
 import { formatApiError } from './ui';
@@ -46,6 +46,11 @@ export function TableContents({ preview }: { preview: WorkspaceTablePreview }) {
       </table>
     </div>
   </>;
+}
+
+export function UnavailableFileDiff({ diff }: { diff: WorkspaceFileDiff }) {
+  const reason = diff.hiddenReason ?? (diff.file.tooLarge ? '文件过大，不显示文本差异' : '二进制文件');
+  return <p className="changes-note" role="status">{reason} · {diff.file.beforeSize.toLocaleString()} → {diff.file.afterSize.toLocaleString()} 字节</p>;
 }
 
 function useReviewRead<T>(read: () => Promise<T>, revision: string) {

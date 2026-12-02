@@ -1,4 +1,4 @@
-# 最近完成轮、配表与批注引用独立复审
+# 最近完成轮、配表与多设备批注独立复审
 
 | 项目 | 记录 |
 |---|---|
@@ -19,9 +19,23 @@
 | [0208](../issues/ISSUE-0208-worktree-preserved-mtime.md) | 中 | `workspaces.ts:93` | `workspaces.ts:105` | 原位覆盖同大小、同修改时间的 51 MiB 资源后，该轮显示 0 个文件。 | 最近轮列出 1 个修改文件，累计版本也更新。 |
 | [0209](../issues/ISSUE-0209-worktree-directory-replacement.md) | 高 | `workspaces.ts:382、752` | `workspaces.ts:93、843` | 文件替换成目录时摘要不可用。清单修复后再单独测补丁，两个方向都夹带子文件内容。 | 双向替换逐项列出；方括号路径和跨层改名的四项补丁测试均通过。 |
 | [0210](../issues/ISSUE-0210-large-resource-rename-accounting.md) | 中 | `workspaces.ts:555` | `workspaces.ts:550` | 51 MiB 资产缩小并遇相同内容时只报 1 个文件、删除 0 行。 | 核实 2 个文件、删除 1 行；反向扩容时另一个普通改名仍被识别。 |
+| [0211](../issues/ISSUE-0211-refresh-diff-comments.md) | 中 | `ChangesPanel.tsx:103` | `ChangesPanel.tsx:103` | 另一设备改批注但文件未变，点刷新仍是旧正文。 | 同一 Git 版本下点刷新，原页显示第二台设备保存的正文。 |
+| [0212](../issues/ISSUE-0212-concurrent-comment-editor.md) | 中 | `ChangesPanel.tsx:186` | `ChangesPanel.tsx:289、313` | 编辑冲突后重试仍被拒；他页删掉批注后，本页输入从界面消失。 | 保留本页草稿，可核对修改后显式保存。他页删除批注时，可重新选行并另存一条新意见，原批注保持已删除。 |
+| [0213](../issues/ISSUE-0213-disappeared-file-selection.md) | 中 | `ChangesPanel.tsx:68` | `ChangesPanel.tsx:349` | 手选文件消失后自动选中另一文件，并显示其还原按钮。 | 提示重选并收起详情。配对窄屏可从清单继续操作。 |
 
 ## 设计边界
 
 - **配表**。预览最多显示 100 行、32 列，单元格最多 256 个 Unicode 码点。原始差异可包含预览范围外的数据，因此两侧允许公开的判断覆盖完整单元格及全部行列。超限、解码失败或无法核对来源时，页面给出原因。[配表解析回归](../../packages/gateway/test/workspace-table.test.ts)
 - **批注与侧聊**。普通文件和可公开的配表继续使用当前补丁绑定行号与指纹。历史记录若无法匹配当前补丁，仅显示制作人正文、文件位置和过时原因，重新交回时省去原行。此前第一批验收记录了当时的显示行为。[跨接口与旧记录回归](../../packages/gateway/test/workspace-table-review.test.ts)
 - **工作副本**。保留原项目的暂存区和对象库隔离。临时比较期间继续改写文件会使当次读取失效，重试可取得新内容。超过快照限额的大资源仍可出现在摘要中。[工作树回归](../../packages/gateway/test/workspace-turn-changes.test.ts)
+- **操作对象**。手选文件消失后收起详情和还原入口。多设备编辑仍由 Gateway 比较保存版本，页面保留本地稿并让制作人核对已保存的正文。浏览器验收通过第二个配对身份从 API 写入并在原窗口操作。[实操脚本](../../scripts/dev/verify-orca.mts)
+
+## Edge 实际操作
+
+1. 在讨论室打开数值子任务的累计改动。普通音效表可看到音量与公式，切回文本后可逐行批注。打开带合成凭据列的发行表，则文本差异显示原因，表格仍显示关卡名与遮盖后的列值。[受保护配表](assets/review-turn-audit/protected-table-diff.png)
+2. 以第二个已配对身份改写批注，保持 Git 版本相同。在原浏览器点击“刷新”，核实卡片中的最新正文。[刷新结果](assets/review-turn-audit/refreshed-comment.png)
+3. 在原页编辑，再由第二台设备抢先保存。原页第一次保存收到版本冲突；重新读取后同时显示两份正文，点击“按当前版本保存”，通过接口核对最终值。[编辑冲突](assets/review-turn-audit/comment-edit-conflict.png)
+4. 编辑期间由另一个设备删除这条意见。原页刷新后保留改稿；点选另一行时接口中尚无新记录。点“保存意见”后只收到一个新 ID，行号为 2，原 ID 仍不存在。[删除时保留改稿](assets/review-turn-audit/comment-edit-deleted.png)
+5. 以 390×844 的独立配对身份选中宽表，确认仅表内横滚。撤销临时工作树中的该文件后，点击“刷新”看见重选提示，页面上没有其他文件的还原入口，也没有整体横向溢出。[配对窄屏](assets/review-turn-audit/removed-selection-lan.png)
+
+最终构建的 `verify-orca.mts` 退出 0，原岗位修订通过两次演示审批，浏览器未捕获异常为 0。`verify-room.mts` 退出 0，本次记录 105 个讨论室事件。五张截图均取自同一轮 Orca 脚本的临时输出，已逐份核对复制后的 SHA-256。配对使用第二回环监听模拟局域网，本轮未使用物理手机。

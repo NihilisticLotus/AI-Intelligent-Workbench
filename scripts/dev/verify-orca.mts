@@ -1,7 +1,7 @@
 // Orca 第一批合入能力离线浏览器实操验收脚本（临时 Git 仓库 + 临时 Gateway + 隔离 Edge 配置，零付费调用）。
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -246,6 +246,16 @@ try {
   await shot('table-preview-desktop');
   await press('文本差异');
   await check("document.querySelector('.diff-table')?.innerText.includes('0.75')");
+  const privateTable = '发行复核.csv';
+  writeFileSync(path.join(childWorktree, privateTable), '名称,token\n关卡音效,仅供离线核验\n');
+  await press('刷新');
+  await chooseFile(privateTable);
+  await check("document.querySelector('.change-detail')?.innerText.includes('已隐藏文本差异')");
+  assert.equal(await evaluate("document.querySelector('.change-detail').innerText.includes('仅供离线核验')"), false);
+  await shot('protected-table-diff');
+  await press('配表预览');
+  await check(table + "?.innerText.includes('关卡音效') && " + table + "?.innerText.includes('***')");
+  assert.equal(await evaluate(table + ".innerText.includes('仅供离线核验')"), false);
   await chooseFile('jump.txt');
   await check("document.querySelector('.diff-table')?.innerText.includes('jumpSpeed = 13')");
 
@@ -254,6 +264,68 @@ try {
   await type(element('#diff-comment-input'), '重力系数微调到 10.2');
   await press('保存意见');
   await check("document.body.innerText.includes('重力系数微调到 10.2')");
+
+  // 第二台已配对设备只改批注，Git 树和任务事件序列保持原状。
+  s.auth.newPairingCode();
+  const reviewer = await t.pair('第二位离线审阅者');
+  const commentsUrl = '/tasks/' + childId + '/diff-comments';
+  const otherView = await t.api('GET', commentsUrl, { token: reviewer });
+  const draft = otherView.json.items.find((c: { body: string }) => c.body === '重力系数微调到 10.2');
+  assert.ok(draft);
+  const edit = await t.api('PATCH', commentsUrl + '/' + draft.id, { token: reviewer, body: { body: '重力改为 10.3，第二次核对', expectedUpdatedAt: draft.updatedAt } });
+  assert.equal(edit.status, 200);
+  await press('刷新');
+  await check("document.querySelector('.changes-panel')?.innerText.includes('重力改为 10.3，第二次核对')");
+  assert.equal(await evaluate("document.querySelector('.changes-panel').innerText.includes('重力系数微调到 10.2')"), false);
+  await shot('refreshed-comment');
+
+  // 本页编辑时另一台设备抢先保存。先核对两份正文，再显式按看到的版本提交。
+  const savedCard = "Array.from(document.querySelectorAll('.diff-comment-card')).find(c => c.querySelector('.diff-comment-body')?.textContent === '重力改为 10.3，第二次核对')";
+  await click(`Array.from((${savedCard}).querySelectorAll('button')).find(b => b.textContent === '编辑')`);
+  const editor = element('textarea[aria-label="编辑改动意见"]');
+  await click(editor);
+  await evaluate(editor + '.select()');
+  await send('Input.insertText', { text: '本页试跑后取 10.5' });
+  const concurrent = await t.api('PATCH', commentsUrl + '/' + draft.id, {
+    token: reviewer, body: { body: '另一页复测后取 10.4', expectedUpdatedAt: edit.json.updatedAt },
+  });
+  assert.equal(concurrent.status, 200);
+  await press('保存修改');
+  await check("document.querySelector('.changes-panel [role=alert]')?.innerText.includes('其他页面更改')");
+  await press('重新读取改动和意见');
+  await check("document.querySelector('.diff-comment-edit [role=status]')?.innerText.includes('另一页复测后取 10.4')");
+  assert.equal(await evaluate(editor + '.value'), '本页试跑后取 10.5');
+  await shot('comment-edit-conflict');
+  await press('按当前版本保存');
+  await check("Array.from(document.querySelectorAll('.diff-comment-body')).some(c => c.textContent === '本页试跑后取 10.5')");
+  const afterConflict = await t.api('GET', commentsUrl, { token: reviewer });
+  const savedEdit = afterConflict.json.items.find((c: { id: string }) => c.id === draft.id);
+  assert.equal(savedEdit?.body, '本页试跑后取 10.5');
+
+  // 他页删除正在编辑的意见后，刷新和选行都只保留本页文字，明确保存才创建新记录。
+  const editedCard = "Array.from(document.querySelectorAll('.diff-comment-card')).find(c => c.querySelector('.diff-comment-body')?.textContent === '本页试跑后取 10.5')";
+  await click(`Array.from((${editedCard}).querySelectorAll('button')).find(b => b.textContent === '编辑')`);
+  await click(editor);
+  await evaluate(editor + '.select()');
+  const retainedText = '保留本页推敲的跳跃意见';
+  await send('Input.insertText', { text: retainedText });
+  const removed = await t.api('DELETE', commentsUrl + '/' + draft.id + '?expectedUpdatedAt=' + savedEdit.updatedAt, { token: reviewer });
+  assert.equal(removed.status, 200);
+  await press('刷新');
+  await check("document.querySelector('section[aria-label=已删除批注的本页改稿]')?.innerText.includes('原批注已被删除')");
+  assert.equal(await evaluate(element('textarea[aria-label=保留的批注改稿]') + '.value'), retainedText);
+  await shot('comment-edit-deleted');
+  await click("document.querySelector('tr.diff-add button[aria-label=\"在第 2 行添加意见\"]')");
+  await check(element('#diff-comment-input') + '?.value === ' + JSON.stringify(retainedText));
+  const beforeCreate = await t.api('GET', commentsUrl, { token: reviewer });
+  assert.equal(beforeCreate.json.items.some((c: { id: string; body: string }) => c.id === draft.id || c.body === retainedText), false);
+  await press('保存意见');
+  await check("Array.from(document.querySelectorAll('.diff-comment-body')).some(c => c.textContent === " + JSON.stringify(retainedText) + ')');
+  const afterCreate = await t.api('GET', commentsUrl, { token: reviewer });
+  assert.equal(afterCreate.json.items.some((c: { id: string }) => c.id === draft.id), false);
+  const recovered = afterCreate.json.items.filter((c: { body: string }) => c.body === retainedText);
+  assert.equal(recovered.length, 1);
+  assert.equal(recovered[0].newLine, 2);
 
   writeFileSync(path.join(childWorktree, 'jump.txt'), 'gravity = 11.5\njumpSpeed = 15\nairControl = 0.8\n');
   await s.tasks.refreshChanges(childId);
@@ -345,6 +417,12 @@ try {
     assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth + 1'), true);
     await evaluate(scroll + '.scrollLeft=0');
     await shot('table-preview-lan-390');
+    unlinkSync(path.join(childWorktree, tableName));
+    await press('刷新');
+    await check("document.querySelector('.changes-panel')?.innerText.includes('所选文件已不在当前改动中')");
+    assert.equal(await evaluate("!!document.querySelector('.change-detail')"), false);
+    assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth + 1'), true);
+    await shot('removed-selection-lan');
   } finally {
     await computer.close();
   }

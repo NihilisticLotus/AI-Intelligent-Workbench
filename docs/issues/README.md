@@ -216,3 +216,6 @@
 | [ISSUE-0208](ISSUE-0208-worktree-preserved-mtime.md) | 保留时间戳覆盖资源时改动摘要可能漏报 | fixed | bug | 2026-12-02 | 2026-12-02 |
 | [ISSUE-0209](ISSUE-0209-worktree-directory-replacement.md) | 文件与目录同名替换时改动无法逐项审阅 | fixed | bug | 2026-12-02 | 2026-12-02 |
 | [ISSUE-0210](ISSUE-0210-large-resource-rename-accounting.md) | 大资源跨过快照上限会遮住另一文件的增删 | fixed | bug | 2026-12-02 | 2026-12-02 |
+| [ISSUE-0211](ISSUE-0211-refresh-diff-comments.md) | 文件未变时刷新仍显示其他设备修改前的意见 | fixed | bug | 2026-12-02 | 2026-12-02 |
+| [ISSUE-0212](ISSUE-0212-concurrent-comment-editor.md) | 批注编辑冲突后无法对照并保存 | fixed | bug | 2026-12-02 | 2026-12-02 |
+| [ISSUE-0213](ISSUE-0213-disappeared-file-selection.md) | 手选文件移出清单后显示另一文件的还原入口 | fixed | bug | 2026-12-02 | 2026-12-02 |

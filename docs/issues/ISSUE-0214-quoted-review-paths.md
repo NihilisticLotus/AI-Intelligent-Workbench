@@ -26,3 +26,4 @@
 
 - 2026-12-02 独立复核时，新增配表预览和摘要接口回归在修改前均失败，两处响应都保留了合成绝对路径。
 - 2026-12-02 修复后，Gateway 两个测试文件的 17 个用例全部通过，Gateway 类型检查通过。配表回归位于 `packages/gateway/test/workspace-table.test.ts:50` 与第 89 行，摘要回归位于 `packages/gateway/test/review-summary.test.ts:77`。[配表回归](../../packages/gateway/test/workspace-table.test.ts) · [摘要回归](../../packages/gateway/test/review-summary.test.ts)
+- 2026-12-02 修复与回归提交为 `54c4bfe`。完整门禁及截图见[本批验收](../acceptance/review-ranges.md)。

@@ -4,10 +4,12 @@
 import { wrapProvenance } from './security/provenance';
 import { hidePaths, redactorFor } from './long-memory';
 import { HandoffRedactor } from './handoff/redact';
+import { hideWorkspacePaths } from './workspace-table';
 import {
   AttentionSummary,
   CreateDiffCommentBody,
   DiffComment,
+  DiffCommentComparison,
   DiffCommentList,
   PatchDiffCommentBody,
   SendDiffCommentsBody,
@@ -24,6 +26,8 @@ type DiffCommentRow = {
   side: 'new' | 'old';
   old_line: number | null;
   new_line: number | null;
+  end_line: number | null;
+  excerpt_verified: number;
   line_kind: 'add' | 'remove' | 'context';
   line_text: string;
   patch_hash: string;
@@ -36,6 +40,7 @@ type DiffCommentRow = {
 };
 
 interface ParsedPatchLine {
+  hunk: number;
   kind: 'add' | 'remove' | 'context';
   oldLine: number | null;
   newLine: number | null;
@@ -47,18 +52,20 @@ export function parsePatchLines(patch: string): ParsedPatchLine[] {
   let oldLine = 0;
   let newLine = 0;
   let inHunk = false;
+  let hunkNumber = 0;
   for (const text of patch.replace(/\n$/, '').split('\n')) {
     const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(text);
     if (hunk) {
       oldLine = Number(hunk[1]);
       newLine = Number(hunk[2]);
       inHunk = true;
+      hunkNumber++;
     } else if (inHunk && text.startsWith('+')) {
-      lines.push({ kind: 'add', oldLine: null, newLine: newLine++, text: text.slice(1) });
+      lines.push({ hunk: hunkNumber, kind: 'add', oldLine: null, newLine: newLine++, text: text.slice(1) });
     } else if (inHunk && text.startsWith('-')) {
-      lines.push({ kind: 'remove', oldLine: oldLine++, newLine: null, text: text.slice(1) });
+      lines.push({ hunk: hunkNumber, kind: 'remove', oldLine: oldLine++, newLine: null, text: text.slice(1) });
     } else if (inHunk && text.startsWith(' ')) {
-      lines.push({ kind: 'context', oldLine: oldLine++, newLine: newLine++, text: text.slice(1) });
+      lines.push({ hunk: hunkNumber, kind: 'context', oldLine: oldLine++, newLine: newLine++, text: text.slice(1) });
     } else if (text.startsWith('\\')) {
       // 文件末尾无换行标记，不影响行号
     } else {
@@ -74,28 +81,62 @@ function freshness(comment: DiffComment, patchHash?: string) {
   return { outdated: true, outdatedReason: '文件已变更，请核对原行位置与内容' };
 }
 
+function boundedExcerpt(text: string, range: boolean): string {
+  if (text.length <= 4000) return text;
+  const marker = range ? '\n…（摘录已截断）' : '';
+  return text.slice(0, 4000 - marker.length).replace(/[\uD800-\uDBFF]$/, '') + marker;
+}
+
+// 行号来自所选侧；两次读取共用同一取段规则，另一侧独有的行没有这个坐标。
+function patchRange(patch: string, side: DiffComment['side'], start: number, end: number) {
+  const lines = parsePatchLines(patch);
+  const key = side === 'new' ? 'newLine' : 'oldLine';
+  const at = lines.findIndex(line => line[key] === start);
+  const first = lines[at];
+  if (!first) return null;
+  const selected = [first.text];
+  for (let i = at + 1; selected.length < end - start + 1; i++) {
+    const line = lines[i];
+    if (!line || line.hunk !== first.hunk) return null;
+    const number = line[key];
+    if (number === null) continue;
+    if (number !== start + selected.length) return null;
+    selected.push(line.text);
+  }
+  return { first, text: selected.join('\n') };
+}
+
 function reviewComment(comment: DiffComment, hash: string | undefined, redact: HandoffRedactor) {
   const state = freshness(comment, hash);
   // 旧记录只保存当时的文件名。改扩展名、删除或结束任务后无法从它核实原行的公开范围。
-  const lineText = state.outdated ? '（原行内容已隐藏，请核对当前文件）' : redact.text(comment.lineText, comment.filePath);
+  const lineText = state.outdated ? '（原行内容已隐藏，请核对当前文件）'
+    : boundedExcerpt(hideWorkspacePaths(redact.text(comment.lineText, comment.filePath)), comment.endLine !== undefined);
   return { ...comment, ...state, lineText, filePath: redact.text(comment.filePath) };
+}
+
+export function diffCommentLocation(comment: DiffComment): string {
+  const start = comment.side === 'new' ? comment.newLine : comment.oldLine;
+  const lines = comment.endLine === undefined ? String(start) : start + ' 至 ' + comment.endLine;
+  return (comment.side === 'new' ? '新文件第 ' : '原文件第 ') + lines + ' 行';
 }
 
 /** 将多条行级意见整理为确定性、引用安全的中文修订提示，供交回原岗位执行。 */
 export function formatDiffFeedbackPrompt(comments: readonly DiffComment[], note?: string): string {
   const blocks = comments.map((c, idx) => {
-    const loc = c.side === 'new'
-      ? `新文件第 ${c.newLine} 行`
-      : `原文件第 ${c.oldLine} 行`;
-    const kindLabel = c.lineKind === 'add' ? '新增行' : c.lineKind === 'remove' ? '删除行' : '上下文行';
-    const snippet = c.lineText.replace(/\r?\n/g, ' ').slice(0, 300);
+    const loc = diffCommentLocation(c);
+    const kindLabel = c.endLine !== undefined ? '连续区间' : c.lineKind === 'add' ? '新增行' : c.lineKind === 'remove' ? '删除行' : '上下文行';
+    const snippet = c.outdated ? '' : c.lineText;
+    const shortSnippet = snippet.length > 300 ? snippet.slice(0, 299) + '…' : snippet;
+    const reference = c.endLine === undefined
+      ? '参考行内容：`' + shortSnippet.replace(/\r?\n/g, ' ').replace(/`/g, "'") + '`'
+      : '参考区间内容：\n' + shortSnippet;
     const staleTag = c.outdated ? '\n提示：该文件此后有变动，请先核对最新代码再定位修改。' : '';
     return [
       `${idx + 1}. 改动位置`,
       wrapProvenance('external_data', '工作副本差异', [
         `文件：${c.filePath}`,
         `位置：${loc}（${kindLabel}）`,
-        ...(snippet ? [`参考行内容：\`${snippet.replace(/`/g, "'")}\``] : []),
+        ...(snippet ? [reference] : []),
       ].join('\n')),
       wrapProvenance('producer', '制作人行级意见', c.body) + staleTag,
     ].join('\n');
@@ -118,6 +159,7 @@ function rowToComment(row: DiffCommentRow): DiffComment {
     side: row.side,
     oldLine: row.old_line,
     newLine: row.new_line,
+    ...(row.end_line == null ? {} : { endLine: row.end_line }),
     lineKind: row.line_kind,
     lineText: row.line_text,
     patchHash: row.patch_hash,
@@ -133,9 +175,10 @@ function rowToComment(row: DiffCommentRow): DiffComment {
 export class DiffComments {
   constructor(private s: Services) {}
 
-  private async commentRedactor(taskId: string, text: string) {
-    const stored = await this.s.secrets.forRedaction(text);
-    return new HandoffRedactor([...stored, ...this.s.tasks.sessionSecrets(taskId)]);
+  private async commentRedactor(taskId: string, text: string, before?: readonly string[]) {
+    // 系统保管库可以异步解密；单条引文不能沿用期间已经变化的凭据集合。
+    const stored = before ? await this.s.secrets.forStableRedaction(text) : await this.s.secrets.forRedaction(text);
+    return new HandoffRedactor([...stored, ...before ?? [], ...this.s.tasks.sessionSecrets(taskId)]);
   }
 
   private getRow(taskId: string, commentId: string): DiffCommentRow {
@@ -163,6 +206,24 @@ export class DiffComments {
     return this.s.tasks.workspaceOperation(taskId, manager => manager.fileDiffs(taskId, paths, diff => diff.patchHash));
   }
 
+  private async reviewRows(taskId: string, rows: DiffCommentRow[]): Promise<DiffComment[]> {
+    if (!rows.length) return [];
+    const comments = rows.map(rowToComment);
+    const patches = await this.livePatches(taskId, comments.map(c => c.filePath));
+    const redact = await this.commentRedactor(taskId, comments.map(c => c.filePath + '\n' + c.lineText).join('\n'));
+    return comments.map(comment => reviewComment(comment, patches.get(comment.filePath), redact));
+  }
+
+  async listSelected(taskId: string, ids: readonly string[]): Promise<DiffComment[]> {
+    this.s.tasks.getRow(taskId);
+    const rows = this.s.db.all<DiffCommentRow>(
+      `SELECT c.* FROM json_each(?) choice JOIN diff_comments c ON c.id = choice.value
+       WHERE c.task_id = ? ORDER BY choice.key`, JSON.stringify(ids), taskId,
+    );
+    if (rows.length !== ids.length) throw Errors.notFound('所选意见中有条目不存在');
+    return this.reviewRows(taskId, rows);
+  }
+
   async list(taskId: string, filePath?: string) {
     this.s.tasks.getRow(taskId);
     const rows = filePath
@@ -175,11 +236,39 @@ export class DiffComments {
         'SELECT * FROM diff_comments WHERE task_id = ? ORDER BY created_at ASC, rowid ASC',
         taskId,
       );
-    const comments = rows.map(rowToComment);
-    const patches = await this.livePatches(taskId, comments.map((c) => c.filePath));
-    const redact = await this.commentRedactor(taskId, comments.map(c => c.filePath + '\n' + c.lineText).join('\n'));
-    const enriched = comments.map(comment => reviewComment(comment, patches.get(comment.filePath), redact));
-    return DiffCommentList.parse({ items: enriched });
+    return DiffCommentList.parse({ items: await this.reviewRows(taskId, rows) });
+  }
+
+  async comparison(taskId: string, commentId: string): Promise<DiffCommentComparison> {
+    const row = this.getRow(taskId, commentId);
+    const unavailable = (reason: string, patchHash: string | null = null): DiffCommentComparison => ({
+      original: null, current: null, reason, outdated: row.patch_hash !== patchHash, patchHash,
+    });
+    const ready = () => {
+      const task = this.s.tasks.get(taskId);
+      return task.workspace?.state === 'ready' && !['merged', 'discarded'].includes(task.status);
+    };
+    if (!ready()) return unavailable('工作副本不可读或任务已结束，已隐藏引用。');
+    const before = this.s.tasks.sessionSecrets(taskId);
+    const source = await this.s.tasks.workspaceOperation(taskId, m => m.commentSource(taskId, row.file_path));
+    const hash = source?.diff.patchHash ?? null;
+    if (!source || !source.diff.patch || !hash || source.inspectionText === null) {
+      return unavailable('无法核对同一份可公开的普通文本文件，已隐藏引用。', hash);
+    }
+    const start = row.side === 'new' ? row.new_line : row.old_line;
+    const range = start === null ? null : patchRange(source.diff.patch, row.side, start, row.end_line ?? start);
+    if (!range) return unavailable('当前差异没有原位置的完整区间，已隐藏引用。', hash);
+    if (range.text.length > 4000) return unavailable('当前区间超过引文上限，已隐藏引用。', hash);
+    const evidence = [source.inspectionText, row.line_text, range.text].join('\n');
+    const redact = await this.commentRedactor(taskId, evidence, before);
+    if (!ready() || this.getRow(taskId, commentId).updated_at !== row.updated_at) throw Errors.conflict('核对期间任务或意见已变化，请刷新后重试');
+    if (redact.text(evidence) !== evidence || hideWorkspacePaths(row.line_text) !== row.line_text) {
+      return unavailable('引文或当前文件含有受保护的信息，已隐藏引用。', hash);
+    }
+    // 未留资格的旧记录只能提供当前行。列表、导出、发回岗位始终使用既有的过时保护。
+    const verified = row.excerpt_verified === 1;
+    return { original: verified ? row.line_text : null, current: range.text, reason: verified ? null : '原摘录未保存可核对的来源，已隐藏原文。',
+      outdated: row.patch_hash !== hash, patchHash: hash };
   }
 
   async create(taskId: string, raw: CreateDiffCommentBody) {
@@ -188,38 +277,43 @@ export class DiffComments {
     if (['merged', 'discarded'].includes(task.status)) {
       throw Errors.invalidState('任务已结束，不能再新增改动意见');
     }
-    const diff = await this.s.tasks.workspaceOperation(taskId, (m) => m.fileDiff(taskId, input.filePath));
+    const before = this.s.tasks.sessionSecrets(taskId);
+    const source = await this.s.tasks.workspaceOperation(taskId, (m) => m.commentSource(taskId, input.filePath));
+    if (!source) throw Errors.conflict('该文件不在当前改动中，请刷新后重新选行');
+    const diff = source.diff;
+    if (diff.file.path !== input.filePath) throw Errors.forbidden('文件名含有受保护的信息，不能添加意见');
     if (diff.patch === null) {
       throw Errors.badRequest('该文件没有可批注的文本差异');
     }
-    const lines = parsePatchLines(diff.patch);
-    const matchedLine = lines.find((line) =>
-      input.side === 'new'
-        ? line.newLine === input.newLine && line.newLine !== null
-        : line.oldLine === input.oldLine && line.oldLine !== null,
-    );
-    if (!matchedLine || matchedLine.kind !== input.lineKind
+    const coordinate = input.side === 'new' ? 'newLine' : 'oldLine';
+    const start = input[coordinate]!;
+    const range = patchRange(diff.patch, input.side, start, input.endLine ?? start);
+    if (!range || range.first.kind !== input.lineKind
         || input.patchHash !== undefined && input.patchHash !== diff.patchHash
-        || input.lineText !== undefined && input.lineText !== matchedLine.text.slice(0, 4000)) {
-      throw Errors.conflict('这段差异已经变化，请刷新后重新选择改动行');
+        || input.lineText !== undefined && input.lineText !== range.first.text.slice(0, 4000)) {
+      throw Errors.conflict('这段差异已经变化，请刷新后重新选择同一片段中的连续行');
     }
-    const redact = await this.commentRedactor(taskId, diff.file.path + '\n' + matchedLine.text);
-    const excerpt = redact.text(matchedLine.text, diff.file.path).slice(0, 4000);
+    const { first: matchedLine, text } = range;
+    const redact = await this.commentRedactor(taskId, (source.inspectionText ?? diff.file.path) + '\n' + text, before);
+    const excerpt = boundedExcerpt(hideWorkspacePaths(redact.text(text, diff.file.path)), input.endLine !== undefined);
+    const verified = source.inspectionText !== null && excerpt === text && redact.text(source.inspectionText) === source.inspectionText;
     this.requireOpen(taskId);
     const t = now();
     const id = newId('dc');
     this.s.db.run(
       `INSERT INTO diff_comments
-       (id, task_id, file_path, side, old_line, new_line, line_kind, line_text, patch_hash, body, status, sent_at, sent_message_id, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', NULL, NULL, ?, ?)`,
+       (id, task_id, file_path, side, old_line, new_line, end_line, line_kind, line_text, excerpt_verified, patch_hash, body, status, sent_at, sent_message_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', NULL, NULL, ?, ?)`,
       id,
       taskId,
       diff.file.path,
       input.side,
       matchedLine.oldLine,
       matchedLine.newLine,
+      input.endLine ?? null,
       matchedLine.kind,
       excerpt,
+      verified ? 1 : 0,
       diff.patchHash!,
       input.body,
       t,

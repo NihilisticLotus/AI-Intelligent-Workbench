@@ -428,6 +428,16 @@ const MIGRATIONS: string[] = [
      task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
      summary_json TEXT NOT NULL
    );`,
+  // v36：旧批注沿用单行。每任务的文件已阅账本只保存相对路径指纹和可公开补丁指纹。
+  `ALTER TABLE diff_comments ADD COLUMN end_line INTEGER CHECK(end_line IS NULL OR
+       (typeof(end_line) = 'integer' AND COALESCE((CASE side WHEN 'old' THEN old_line ELSE new_line END) BETWEEN 1 AND end_line - 1, 0)));
+   ALTER TABLE diff_comments ADD COLUMN excerpt_verified INTEGER NOT NULL DEFAULT 0 CHECK(excerpt_verified IN (0,1));
+   CREATE TABLE workspace_file_reviews (
+     task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+     path_hash TEXT NOT NULL,
+     patch_hash TEXT NOT NULL,
+     PRIMARY KEY(task_id,path_hash)
+   ) WITHOUT ROWID;`,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

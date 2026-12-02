@@ -219,3 +219,8 @@
 | [ISSUE-0211](ISSUE-0211-refresh-diff-comments.md) | 文件未变时刷新仍显示其他设备修改前的意见 | fixed | bug | 2026-12-02 | 2026-12-02 |
 | [ISSUE-0212](ISSUE-0212-concurrent-comment-editor.md) | 批注编辑冲突后无法对照并保存 | fixed | bug | 2026-12-02 | 2026-12-02 |
 | [ISSUE-0213](ISSUE-0213-disappeared-file-selection.md) | 手选文件移出清单后显示另一文件的还原入口 | fixed | bug | 2026-12-02 | 2026-12-02 |
+| [ISSUE-0214](ISSUE-0214-quoted-review-paths.md) | 配表与意见摘要会显示引号内的本机路径 | fixed | bug | 2026-12-02 | 2026-12-02 |
+| [ISSUE-0215](ISSUE-0215-review-summary-secret-change.md) | 摘要生成期间新增的凭据可能被复制 | fixed | bug | 2026-12-02 | 2026-12-02 |
+| [ISSUE-0216](ISSUE-0216-review-mode-layout-shift.md) | 窄屏加载已阅按钮时挪动配表预览入口 | fixed | bug | 2026-12-02 | 2026-12-02 |
+| [ISSUE-0217](ISSUE-0217-review-quote-eligibility.md) | 修订对照可能显示无法完整核实的旧摘录 | fixed | bug | 2026-12-02 | 2026-12-02 |
+| [ISSUE-0218](ISSUE-0218-edge-review-background-tab.md) | Edge 验收在后台标签或异步文件清单处中断 | fixed | bug | 2026-12-02 | 2026-12-02 |

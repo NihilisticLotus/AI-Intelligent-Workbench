@@ -81,3 +81,13 @@ it('PatchDiffCommentBody、SendDiffCommentsBody 与 AttentionSummary 校验边�
     }).approvalCount,
   ).toBe(1);
 });
+
+it('旧单行仍可省略指纹，连续区间须有指纹且限制在同侧 2 至 100 行', () => {
+  const single = { filePath: '跳跃.txt', side: 'old', oldLine: 12, newLine: null, lineKind: 'remove', body: '请核对这段参数' };
+  expect(CreateDiffCommentBody.safeParse(single).success).toBe(true);
+  const range = { ...single, endLine: 111, patchHash: 'a'.repeat(64) };
+  expect(CreateDiffCommentBody.safeParse(range).success).toBe(true);
+  for (const overrides of [{ endLine: 11 }, { endLine: 12 }, { endLine: 112 }, { patchHash: undefined }, { side: 'new' }]) {
+    expect(CreateDiffCommentBody.safeParse({ ...range, ...overrides }).success).toBe(false);
+  }
+});

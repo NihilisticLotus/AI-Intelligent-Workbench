@@ -7,7 +7,30 @@ const MAX_COLUMNS = 32;
 const MAX_CELL = 256;
 // 识别完整字段名或有明确含义的凭据后缀；TokenCost 等游戏数值列可以照常查看。
 const secretColumn = /(?:^|[_ -])(?:api[_ -]?key|(?:api|access|refresh|auth)[_ -]?token|client[_ -]?secret|secret[_ -]?access[_ -]?key|private[_ -]?key|password|passwd)$|^(?:token|secret|authorization|credential|密钥|令牌|密码|凭据)$/i;
-const localPath = /(?:\bfile:\/\/|\b[a-z]:[\\/]|\\\\|~[\\/]|(?<![^\s"'(=:：])\/(?![\s/]|$))[^\r\n，。；<>]*/gi;
+const pathDelimiters: Record<string, string> = {
+  '"': '"', "'": "'", '`': '`', '“': '”', '‘': '’', '「': '」', '『': '』',
+  '(': ')', '（': '）', '[': ']', '【': '】', '<': '>',
+};
+
+/** 配表与评审摘录使用同一规则，保留普通网址、相对资源名和除法。 */
+export function hideWorkspacePaths(text: string): string {
+  const start = /\bfile:\/\/|\b[a-z]:[\\/]|\\\\|~[\\/]|(?<![^\s"'`“‘「『(（\[【<=:：])\/(?![\s/]|$)/gi;
+  let result = '', copied = 0;
+  for (let match = start.exec(text); match; match = start.exec(text)) {
+    const close = pathDelimiters[text[match.index - 1] ?? ''];
+    let end = start.lastIndex;
+    // 有引号时，文件名自身可以含空格和中文标点。留下闭引号以及其后的制作人意见。
+    while (end < text.length) {
+      const char = text[end]!;
+      if (char === '\r' || char === '\n' || (close ? char === close : '，。；<>'.includes(char))) break;
+      end++;
+    }
+    result += text.slice(copied, match.index) + '（已隐藏路径）';
+    copied = end;
+    start.lastIndex = end;
+  }
+  return copied ? result + text.slice(copied) : text;
+}
 
 /** 返回字段末尾（分隔符、换行或 EOF），格式错误返回 -1。 */
 function fieldEnd(source: string, start: number, delimiter: string): number {
@@ -78,7 +101,7 @@ async function inspectTable(path: string, bytes: Buffer, secrets: SecretService,
       }
       if (textOnly || visible) {
         const field = maskChanged ? fieldValue(masked, maskedStart, maskedEnd) : value;
-        let display = !seekingHeader && hiddenColumns.has(column) && value ? '***' : redact.text(field).replace(localPath, '（已隐藏路径）');
+        let display = !seekingHeader && hiddenColumns.has(column) && value ? '***' : hideWorkspacePaths(redact.text(field));
         if (textOnly && display !== value) return protectedText();
         if (!textOnly) {
           if (display.length > MAX_CELL) {

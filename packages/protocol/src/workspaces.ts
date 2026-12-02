@@ -57,8 +57,16 @@ export const WorkspaceTablePreview = z.discriminatedUnion('status', [
   z.object({ status: z.literal('unavailable'), path: z.string(), reason: z.string() }),
 ]);
 export type WorkspaceTablePreview = z.infer<typeof WorkspaceTablePreview>;
-export const WorkspaceFileDiff = z.object({ file: WorkspaceChange, patch: z.string().nullable(), patchHash: z.string().optional(), hiddenReason: z.string().optional() });
+export const WorkspaceFileDiff = z.object({ file: WorkspaceChange, patch: z.string().nullable(), patchHash: z.string().optional(), hiddenReason: z.string().optional(), reviewBlockedReason: z.string().optional() });
 export type WorkspaceFileDiff = z.infer<typeof WorkspaceFileDiff>;
+
+const fileReviewVersion = z.object({ path: z.string().min(1).max(4096), patchHash: z.string().regex(/^[0-9a-f]{64}$/) });
+export const WorkspaceFileReviewBody = fileReviewVersion.extend({ reviewed: z.boolean() }).strict();
+export type WorkspaceFileReviewBody = z.infer<typeof WorkspaceFileReviewBody>;
+export const WorkspaceFileReviewResult = fileReviewVersion.extend({ state: z.enum(['reviewed','unreviewed']) });
+export type WorkspaceFileReviewResult = z.infer<typeof WorkspaceFileReviewResult>;
+export const WorkspaceFileReviews = z.object({ items: z.array(fileReviewVersion.extend({ state: z.enum(['reviewed','outdated']) })) });
+export type WorkspaceFileReviews = z.infer<typeof WorkspaceFileReviews>;
 
 export const RestoreWorkspaceFileBody = z.object({ path: z.string().min(1).max(4096) }).strict();
 export const WorkspaceChangeTotals = WorkspaceChanges.pick({ added: true, removed: true }).extend({ fileCount: z.number().int().nonnegative() });

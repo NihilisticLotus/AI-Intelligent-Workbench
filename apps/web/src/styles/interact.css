@@ -137,3 +137,8 @@ dialog.dlg[open] { display: flex; flex-direction: column; animation: toast-in va
 .handoff-tabs button[aria-pressed=true] { font-weight:bold; color:var(--accent); }
 .set-sec:has(#summary-model) fieldset { margin:0; padding:0; border:0; }
 .handoff-pending button { flex:none; white-space:nowrap; }
+.review-summary-options { min-width: 0; padding: 0; border: 0; }
+.review-summary-options label { display: flex; align-items: flex-start; gap: 8px; padding: 8px 0; cursor: pointer; }
+.review-summary-options span { min-width: 0; overflow-wrap: anywhere; }
+.review-summary-options small { display: block; color: var(--fg-2); }
+.review-summary-dialog textarea { display: block; margin: 6px 0; resize: vertical; }

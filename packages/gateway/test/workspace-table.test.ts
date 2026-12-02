@@ -47,6 +47,13 @@ describe('只读配表解析', () => {
     const preview = await parse('配方.csv', '说明\n"参考 https://game.invalid/a\n位置：/Users/demo/asset"\n根=/home/demo/game\nAssets/技能.asset\n=6 / 2');
     expect(preview).toMatchObject({ rows: [['说明'], ['参考 https://game.invalid/a\n位置：（已隐藏路径）'], ['根=（已隐藏路径）'], ['Assets/技能.asset'], ['=6 / 2']] });
   });
+  it('配表中反引号与中文引号内的绝对路径只保留引号和说明', async () => {
+    const rows = ['说明', '核对 `/样例/声音 样本.wav` 的音量。', '核对 “/样例/关卡，初版.asset” 的范围。',
+      '核对 ‘/样例/数值.tsv’ 与「/样例/关卡.csv」的说明。', '保留 `Assets/声效.wav`、“https://game.invalid/art” 和 `6 / 2`。'];
+    const preview = await parse('审阅.csv', rows.join('\n'));
+    expect(preview).toMatchObject({rows: [['说明'], ['核对 `（已隐藏路径）` 的音量。'], ['核对 “（已隐藏路径）” 的范围。'],
+      ['核对 ‘（已隐藏路径）’ 与「（已隐藏路径）」的说明。'], [rows[4]]]});
+  });
   it('跨列打码不能把后面的敏感单元格错放到其他列', async () => {
     const db = openDb(':memory:');
     try {
@@ -79,6 +86,7 @@ describe('只读配表解析', () => {
       const tall = Array<string>(105).fill(wide).join('\n');
       expect(await canPublish(tall + '\n=6 / 2,https://game.invalid/a,' + '甲'.repeat(350))).toBe(true);
       expect(await canPublish(tall + '\n备注,位置=/home/demo/test')).toBe(false);
+      expect(await canPublish(tall + '\n备注,请核对 `/样例/声音 样本.wav` 的音量。')).toBe(false);
       expect(await canPublish(wide + ',password\n')).toBe(false);
       expect(await canPublish('名称\n"' + '甲'.repeat(350) + '合成""引用"')).toBe(false);
       expect(await canPublish(tall + '\n"不完整')).toBe(false);

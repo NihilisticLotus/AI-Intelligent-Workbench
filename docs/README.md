@@ -42,6 +42,7 @@
 |---|---|
 | [acceptance/](acceptance/) | 每一步的验收记录 |
 | [acceptance/review-turn-audit.md](acceptance/review-turn-audit.md) | 最近轮、配表差异与多设备批注独立复审，含问题单和 Edge 证据 |
+| [acceptance/review-ranges.md](acceptance/review-ranges.md) | 区间批注、版本已阅、修订对照与摘要导出的双端验收 |
 | [acceptance/review-turn-tables.md](acceptance/review-turn-tables.md) | 最近完成轮、累计改动和配表只读预览的桌面及配对窄屏验收 |
 | [acceptance/workbench-review-2026-12-01.md](acceptance/workbench-review-2026-12-01.md) | 全工作台复审、问题单、冻结源码门禁与配对窄屏 Edge 证据 |
 | [acceptance/step-2.6.md](acceptance/step-2.6.md) | 三种发言规则、权限继承、父任务取消、侧聊隔离及独立复审的离线浏览器证据 |
@@ -123,3 +124,11 @@
 - [ISSUE-0199 配对手机显示可更改的讨论规则](issues/ISSUE-0199-paired-room-controls.md)
 - [ISSUE-0200 多文件评审和长侧聊重复读取历史](issues/ISSUE-0200-review-and-chat-bounded-reads.md)
 - [ISSUE-0201 计划基线和历史验收索引混淆已交付与预研](issues/ISSUE-0201-phase-two-document-baseline.md)
+
+### 2026-12-02 区间审阅问题单
+
+- [ISSUE-0214 配表和意见中的引号路径](issues/ISSUE-0214-quoted-review-paths.md)
+- [ISSUE-0215 导出期间登记新凭据](issues/ISSUE-0215-review-summary-secret-change.md)
+- [ISSUE-0216 窄屏审阅按钮位移](issues/ISSUE-0216-review-mode-layout-shift.md)
+- [ISSUE-0217 修订对照的旧摘录资格](issues/ISSUE-0217-review-quote-eligibility.md)
+- [ISSUE-0218 Edge 多标签验收等待](issues/ISSUE-0218-edge-review-background-tab.md)

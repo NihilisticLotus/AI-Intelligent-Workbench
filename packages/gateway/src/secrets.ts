@@ -136,5 +136,14 @@ export class SecretService {
     return values;
   }
 
+  /** 审阅摘录与导出在解密期间遇到新增或移除的凭据时，由制作人刷新后重新核对。 */
+  async forStableRedaction(content: string): Promise<string[]> {
+    const identities = () => this.db.all<{ id: string }>('SELECT id FROM secrets ORDER BY id').map(row => row.id).join(',');
+    const before = identities();
+    const values = await this.forRedaction(content);
+    if (before !== identities()) throw Errors.conflict('核对期间凭据已更新，请刷新后重试');
+    return values;
+  }
+
   delete(id: string | null) { if (id) this.db.run('DELETE FROM secrets WHERE id = ?', id); }
 }

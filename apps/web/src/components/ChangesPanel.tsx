@@ -1,6 +1,6 @@
-import { Fragment, useEffect, useMemo, useState } from 'react';
-import { Role, type DiffComment, type Task, type WorkspaceChanges, type WorkspaceDiffLine, type WorkspaceFileDiff } from '@aic/protocol';
-import { api } from '../state/app';
+import { useEffect, useMemo, useState } from 'react';
+import { Role, type DiffComment, type Task, type WorkspaceChanges, type WorkspaceFileDiff } from '@aic/protocol';
+import { api, useApp } from '../state/app';
 import { useStore } from '../state/store';
 import { changeFocus } from '../state/details';
 import { asApiError, confirmDialog, formatApiError } from './ui';
@@ -9,6 +9,11 @@ import { changeLabels, parseWorkspaceDiff, resolveChangeTarget } from '../lib/wo
 import { WorkspaceActions } from './workspace-actions';
 import { LatestTurnReview, UnavailableFileDiff, WorkspaceTableReview } from './workspace-review';
 import { learningRequest } from './learning-controls';
+import type { ReviewSelection } from '../lib/review-lines';
+import { ReviewDiff } from './review-diff';
+import { ReviewQuoteComparison } from './review-quote';
+import { useFileReviewMarks } from './file-review-marks';
+import { ReviewSummary } from './review-summary';
 
 interface DraftAnchor {
   filePath: string;
@@ -18,6 +23,7 @@ interface DraftAnchor {
   lineKind: 'add' | 'remove' | 'context';
   lineText: string;
   patchHash?: string;
+  endLine?: number;
 }
 
 const statusLabel: Record<DiffComment['status'], string> = {
@@ -25,12 +31,6 @@ const statusLabel: Record<DiffComment['status'], string> = {
   sent: '已交回修订',
   resolved: '已解决',
 };
-
-function anchorMatchesLine(comment: DiffComment, line: WorkspaceDiffLine): boolean {
-  if (line.kind === 'header' || line.kind === 'note') return false;
-  if (comment.side === 'new') return comment.newLine !== null && line.newLine === comment.newLine;
-  return comment.oldLine !== null && line.oldLine === comment.oldLine;
-}
 
 export function ChangesPanel({ task, changes, error, refresh }: { task: Task; changes: WorkspaceChanges | null; error: string | null; refresh: () => void }) {
   const [scope, setScope] = useState<'task' | 'turn'>('task');
@@ -68,6 +68,10 @@ export function ChangesPanel({ task, changes, error, refresh }: { task: Task; ch
     : changes?.files[0]?.path ?? null;
   const showTurn = scope === 'turn' && !focus;
   const showTable = !focus && selected !== null && tablePath === selected;
+  const connection = useApp(s => s.conn);
+  const reviews = useFileReviewMarks(task.id, isolated && ready && !showTurn && changes && !error
+    ? JSON.stringify([changes.revision, reviewReload, connection]) : null);
+  const marks = useMemo(() => new Map(reviews.current?.items?.map(mark => [mark.path, mark])), [reviews.current]);
 
   useEffect(() => {
     if (!focus) return;
@@ -102,16 +106,26 @@ export function ChangesPanel({ task, changes, error, refresh }: { task: Task; ch
     return () => { live = false; };
   }, [task.id, isolated, ready, showTurn, changes, commentsRev, reviewReload]);
 
-  const parsedLines = useMemo(() => (diff?.patch ? parseWorkspaceDiff(diff.patch) : []), [diff?.patch]);
+  const currentDiff = !showTable && !error && diff?.file.path === selected ? diff : null;
+  const parsedLines = useMemo(() => (currentDiff?.patch ? parseWorkspaceDiff(currentDiff.patch) : []), [currentDiff?.patch]);
+  const locations = useMemo(() => {
+    const old = new Map<number,number>(), next = new Map<number,number>();
+    parsedLines.forEach((line,i) => {
+      if (line.oldLine !== null) old.set(line.oldLine,i);
+      if (line.newLine !== null) next.set(line.newLine,i);
+    });
+    return { old, new:next };
+  }, [parsedLines]);
 
   const { inlineByIndex, unanchoredComments } = useMemo(() => {
     const byIndex = new Map<number, DiffComment[]>();
     const placed = new Set<string>();
-    if (selected && parsedLines.length) {
+    if (selected && currentDiff?.patchHash) {
       for (const c of comments) {
-        if (c.filePath !== selected) continue;
-        const idx = parsedLines.findIndex((line) => anchorMatchesLine(c, line));
-        if (idx >= 0) {
+        if (c.filePath !== selected || c.outdated || c.patchHash !== currentDiff.patchHash) continue;
+        const number = c.side === 'old' ? c.oldLine : c.newLine;
+        const idx = number !== null ? locations[c.side].get(number) : undefined;
+        if (idx !== undefined) {
           const bucket = byIndex.get(idx) ?? [];
           bucket.push(c);
           byIndex.set(idx, bucket);
@@ -121,7 +135,8 @@ export function ChangesPanel({ task, changes, error, refresh }: { task: Task; ch
     }
     const unanchored = comments.filter((c) => !placed.has(c.id));
     return { inlineByIndex: byIndex, unanchoredComments: unanchored };
-  }, [comments, parsedLines, selected]);
+  }, [comments, currentDiff?.patchHash, locations, selected]);
+  const commentRows = useMemo(() => new Set(inlineByIndex.keys()), [inlineByIndex]);
 
   const draftComments = comments.filter((c) => c.status === 'draft');
   const activeDrafts = draftComments.filter((c) => !c.outdated);
@@ -132,6 +147,7 @@ export function ChangesPanel({ task, changes, error, refresh }: { task: Task; ch
   if (!isolated) return <div className="empty"><h3>旧任务没有独立副本</h3><p>请在“详细 → 输出”查看工具记录。</p></div>;
   function reread() {
     setCommentError(null);
+    if (!reviews.action?.busy) reviews.clearError();
     setReviewReload(n => n + 1);
     if (!showTurn) refresh();
   }
@@ -166,6 +182,7 @@ export function ChangesPanel({ task, changes, error, refresh }: { task: Task; ch
         newLine: anchor.newLine,
         lineKind: anchor.lineKind,
         lineText: anchor.lineText,
+        ...(anchor.endLine !== undefined && { endLine: anchor.endLine }),
         body: draftBody.trim(),
       });
       setAnchor(null);
@@ -246,9 +263,9 @@ export function ChangesPanel({ task, changes, error, refresh }: { task: Task; ch
     }
   }
 
-  function openLineComposer(line: WorkspaceDiffLine) {
-    if (!selected || line.kind === 'header' || line.kind === 'note' || finished) return;
-    const side: 'new' | 'old' = line.kind === 'remove' ? 'old' : 'new';
+  function openLineComposer({index, side, endLine}: ReviewSelection) {
+    const line = parsedLines[index];
+    if (!selected || !line || !currentDiff?.patchHash || line.kind === 'header' || line.kind === 'note' || finished) return;
     setAnchor({
       filePath: selected,
       side,
@@ -256,7 +273,8 @@ export function ChangesPanel({ task, changes, error, refresh }: { task: Task; ch
       newLine: line.newLine,
       lineKind: line.kind,
       lineText: line.text.slice(0, 4000),
-      patchHash: diff?.patchHash,
+      patchHash: currentDiff.patchHash,
+      endLine,
     });
     if (deletedEdit) {
       setDraftBody(editBody);
@@ -269,7 +287,8 @@ export function ChangesPanel({ task, changes, error, refresh }: { task: Task; ch
   function renderCommentCard(c: DiffComment, showFile = false) {
     const isEditing = editing?.id === c.id;
     const changedWhileEditing = isEditing && editing.updatedAt !== c.updatedAt;
-    const lineRef = c.side === 'new' ? `新行 ${c.newLine}` : `原行 ${c.oldLine}`;
+    const number = c.side === 'new' ? c.newLine : c.oldLine;
+    const lineRef = (c.side === 'new' ? '新行 ' : '原行 ') + number + (c.endLine ? '–' + c.endLine : '');
     return <div key={c.id} className={'diff-comment-card' + (c.outdated ? ' is-outdated' : '') + (c.status === 'resolved' ? ' is-resolved' : '')}>
       <div className="diff-comment-meta">
         {showFile ? <strong className="mono">{c.filePath}</strong> : null}
@@ -284,7 +303,7 @@ export function ChangesPanel({ task, changes, error, refresh }: { task: Task; ch
         </> : null}
       </div>
       {c.outdated && c.outdatedReason ? <p className="diff-comment-stale-note">{c.outdatedReason}</p> : null}
-      {c.outdated && c.lineText ? <code className="diff-comment-quote">原引用行：{c.lineText}</code> : null}
+      {selected === c.filePath && <ReviewQuoteComparison comment={c} diff={currentDiff} label={lineRef} revision={reviewReload} refresh={reread} />}
       {isEditing ? <div className="diff-comment-edit">
         {changedWhileEditing && <div role="status">
           <p>其他页面已更改这条意见。请核对已保存的正文，再决定是否保存下面的改稿。</p>
@@ -301,6 +320,29 @@ export function ChangesPanel({ task, changes, error, refresh }: { task: Task; ch
 
   const current = changes?.files.find(f => f.path === selected);
   const sendLabel = roleName ? `交回「${roleName}」修订` : '交回当前岗位修订';
+  function fileState(path: string) {
+    const mark = marks.get(path);
+    if (mark?.state === 'reviewed' && currentDiff?.file.path === path && mark.patchHash !== currentDiff.patchHash) return 'outdated';
+    return mark?.state;
+  }
+  const activeAnchor = anchor && selected === anchor.filePath ? anchor : null;
+  const startNumber = activeAnchor?.side === 'old' ? activeAnchor.oldLine : activeAnchor?.newLine;
+  const anchorIndex = activeAnchor && activeAnchor.patchHash === currentDiff?.patchHash && startNumber != null
+    ? locations[activeAnchor.side].get(startNumber) ?? null : null;
+  const composer = activeAnchor && <div className="diff-comment-composer">
+    <label htmlFor="diff-comment-input">{activeAnchor.side === 'old' ? '原文件' : '新文件'}第 {startNumber}{activeAnchor.endLine && '–' + activeAnchor.endLine} 行的意见</label>
+    {anchorIndex === null && <span className="d-note">原差异已变化。可保留文字，重新选择改动行。</span>}
+    <textarea id="diff-comment-input" rows={2} maxLength={4000} disabled={savingComment} placeholder="写下修改意见…" value={draftBody}
+      onChange={e => setDraftBody(e.target.value)}
+      onKeyDown={e => {
+        if (e.key === 'Escape') { e.preventDefault(); setAnchor(null); setDraftBody(''); }
+        else if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void saveNewComment(); }
+      }} />
+    <div className="diff-comment-actions">
+      <button type="button" className="btn sm" disabled={savingComment} onClick={() => { setAnchor(null); setDraftBody(''); }}>取消</button>
+      <button type="button" className="btn primary sm" disabled={savingComment || !draftBody.trim()} onClick={() => void saveNewComment()}>{savingComment ? '保存中…' : '保存意见'}</button>
+    </div>
+  </div>;
 
   return <div className="changes-panel">
     {scopeBar}
@@ -308,6 +350,8 @@ export function ChangesPanel({ task, changes, error, refresh }: { task: Task; ch
     {task.workspace?.kind === 'copy' ? <p className="d-note changes-note">截至最新快照；每轮结束或还原文件后更新。</p> : null}
     {error ? <p className="changes-note" role="alert">改动读取失败：{error}</p> : null}
     {commentError || readError ? <p className="changes-note" role="alert">{commentError || readError} <button type="button" className="btn ghost sm" onClick={reread}>重新读取改动和意见</button></p> : null}
+    {reviews.current?.error && <p className="changes-note" role="alert">已阅记录读取失败。{reviews.current.error} <button type="button" className="btn ghost sm" onClick={reread}>重新读取已阅记录</button></p>}
+    {reviews.action?.error && reviews.action.path === selected && <p className="changes-note" role="alert">{reviews.action.error} <button type="button" className="btn ghost sm" onClick={reread}>重新核对当前版本</button></p>}
 
     {deletedEdit && !showTable && <section className="diff-comment-edit" aria-label="已删除批注的本页改稿">
       <p role="status">原批注已被删除，本页改稿仍保留。{finished ? '任务已结束，可以复制下方文字。' : '点当前差异中某一行旁的「+」，核对后点“保存意见”新建批注。'}</p>
@@ -346,12 +390,14 @@ export function ChangesPanel({ task, changes, error, refresh }: { task: Task; ch
       </section>
     ) : null}
 
+    {!showTable && comments.length > 0 && <ReviewSummary taskId={task.id} comments={comments} onRefresh={reread} />}
     {changes && requested && !selected ? <p className="changes-note" role="status">{requested.reported ? '该文件尚未出现在实际改动中。' : '所选文件已不在当前改动中。'}可以刷新或从列表选择文件。</p> : null}
     {!changes ? <p className="changes-note" role="status">正在读取实际改动…</p> : !changes.files.length ? <p className="changes-note">工作副本没有改动。</p> : <>
       <ul className="changes-files" aria-label="改动文件">{changes.files.map(f => {
         const fileCount = comments.filter(c => c.filePath === f.path && c.status !== 'resolved').length;
         return <li key={f.path}><button type="button" className={selected === f.path ? 'selected' : ''} aria-pressed={selected === f.path} onClick={() => { setChoice({ path: f.path, reported: false }); setDiffError(null); if (f.path !== selected) setTablePath(null); }}>
           <span className={'change-mark change-' + f.status} title={changeLabels[f.status]}>{f.status}</span><span className="change-path">{f.path}<small>{f.oldPath ? `原路径：${f.oldPath}` : changeLabels[f.status]}{fileCount ? ` · ${fileCount} 条意见` : ''}</small></span>
+          {fileState(f.path) && <span className={'review-file-state ' + fileState(f.path)}>{fileState(f.path) === 'reviewed' ? '已阅' : '需重新审阅'}</span>}
           <span className="change-stats">{f.tooLarge ? '文件过大' : f.binary ? '二进制' : <><span className="stat-add">+{f.added}</span> <span className="stat-del">−{f.removed}</span></>}</span>
         </button></li>;
       })}</ul>
@@ -362,41 +408,24 @@ export function ChangesPanel({ task, changes, error, refresh }: { task: Task; ch
             <button type="button" aria-pressed={showTable} onClick={() => setTablePath(current.path)}>配表预览</button>
           </div>
         </div>}
+        {currentDiff?.reviewBlockedReason && <p className="d-note changes-note">{currentDiff.reviewBlockedReason}</p>}
+        {!finished && currentDiff?.patchHash && !currentDiff.reviewBlockedReason && <div className="review-mark-control">
+          <button type="button" className="btn sm" disabled={!reviews.current?.items || reviews.action?.busy} onClick={() => void reviews.change({
+            path:current.path, patchHash:currentDiff.patchHash!, reviewed:fileState(current.path) !== 'reviewed',
+          })}>{fileState(current.path) === 'reviewed' ? '撤销已阅' : '标为已阅'}</button>
+          {fileState(current.path) === 'outdated' && <span>文件已变更，请重新核对。</span>}
+        </div>}
         {busy && !showTable ? <p className="d-note changes-note">{restoring ? '正在还原副本文件…' : '任务运行中或已结束时不能还原文件。'}</p> : null}
         {showTable ? (error
           ? <p className="changes-note" role="status">尚未核实当前副本，配表已收起。 <button type="button" className="btn sm" onClick={reread}>重新读取配表</button></p>
           : <WorkspaceTableReview key={current.path} taskId={task.id} path={current.path} revision={JSON.stringify([changes.revision, reviewReload])} retry={reread} />) :
-        diffError ? <p className="changes-note" role="alert">{diffError}</p> : !diff || diff.file.path !== selected ? <p className="changes-note" role="status">正在读取文件差异…</p> : diff.patch === null ? <UnavailableFileDiff diff={diff} /> : <div className="diff-scroll" tabIndex={0} aria-label="差异内容"><table className="diff-table"><thead><tr><th>原行</th><th>新行</th><th>批注</th><th>内容</th></tr></thead><tbody>{parsedLines.map((line, index) => {
-          const commentable = !finished && !isRoomRoot && line.kind !== 'header' && line.kind !== 'note';
-          const lineNo = line.kind === 'remove' ? line.oldLine : line.newLine;
-          const isAnchoring = !!anchor && anchor.filePath === selected && anchor.side === (line.kind === 'remove' ? 'old' : 'new')
-            && anchor.oldLine === line.oldLine && anchor.newLine === line.newLine;
-          const lineComments = inlineByIndex.get(index) ?? [];
-          return <Fragment key={index}>
-            <tr className={'diff-' + line.kind}>
-              <td>{line.oldLine}</td>
-              <td>{line.newLine}</td>
-              <td className="diff-add-col">{commentable ? <button type="button" className="diff-add-btn" disabled={savingComment} aria-label={`在第 ${lineNo} 行添加意见`} title="在这一行添加修改意见" onClick={() => openLineComposer(line)}>+</button> : null}</td>
-              <td><code><span aria-hidden="true">{line.kind === 'add' ? '+' : line.kind === 'remove' ? '−' : ' '}</span>{line.text}</code></td>
-            </tr>
-            {isAnchoring ? <tr className="diff-comment-row"><td colSpan={4}>
-              <div className="diff-comment-composer">
-                <label className="sr-only" htmlFor="diff-comment-input">输入这一行的修改意见</label>
-                <textarea id="diff-comment-input" rows={2} maxLength={4000} disabled={savingComment} placeholder={`写下对 ${selected} 第 ${lineNo} 行的修改意见…（Enter 保存，Shift+Enter 换行）`} value={draftBody}
-                  onChange={e => setDraftBody(e.target.value)}
-                  onKeyDown={e => {
-                    if (e.key === 'Escape') { e.preventDefault(); setAnchor(null); setDraftBody(''); }
-                    else if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void saveNewComment(); }
-                  }} />
-                <div className="diff-comment-actions">
-                  <button type="button" className="btn sm" disabled={savingComment} onClick={() => { setAnchor(null); setDraftBody(''); }}>取消</button>
-                  <button type="button" className="btn primary sm" disabled={savingComment || !draftBody.trim()} onClick={() => void saveNewComment()}>{savingComment ? '保存中…' : '保存意见'}</button>
-                </div>
-              </div>
-            </td></tr> : null}
-            {lineComments.length > 0 ? <tr className="diff-comment-row"><td colSpan={4}>{lineComments.map(c => renderCommentCard(c, false))}</td></tr> : null}
-          </Fragment>;
-        })}</tbody></table></div>}
+        error ? <p className="changes-note" role="status">尚未核实当前副本，请刷新后查看差异。</p> :
+        diffError ? <p className="changes-note" role="alert">{diffError}</p> :
+        !currentDiff ? <p className="changes-note" role="status">正在读取文件差异…</p> :
+        currentDiff.patch === null ? <UnavailableFileDiff diff={currentDiff} /> :
+        <ReviewDiff key={JSON.stringify([current.path, currentDiff.patchHash])} lines={parsedLines} canComment={!finished && !isRoomRoot && !!currentDiff.patchHash}
+          saving={savingComment} composer={composer} anchorIndex={anchorIndex} anchorSide={activeAnchor?.side} anchorEnd={activeAnchor?.endLine}
+          commentRows={commentRows} renderComments={i => inlineByIndex.get(i)?.map(c => renderCommentCard(c))} select={openLineComposer} />}
       </section> : null}
     </>}
 

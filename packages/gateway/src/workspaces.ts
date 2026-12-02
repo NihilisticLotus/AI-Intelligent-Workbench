@@ -11,10 +11,10 @@ import type { Db } from './db';
 import { Git, GitError } from './git';
 import { IndependentCommandExecutor } from './independent/commands';
 import { WorkspaceTransferReply, type WorkspaceTransferItem } from '@aic/protocol';
-import type { WorkspaceTablePreview } from '@aic/protocol';
+import type { WorkspaceFileReviewBody, WorkspaceFileReviewResult, WorkspaceFileReviews, WorkspaceTablePreview } from '@aic/protocol';
 import type { SecretService } from './secrets';
 import { HandoffRedactor } from './handoff/redact';
-import { canPublishTableText, parseTablePreview } from './workspace-table';
+import { canPublishTableText, hideWorkspacePaths, parseTablePreview } from './workspace-table';
 
 export const SNAPSHOT_FILE_LIMIT = 50 * 1024 * 1024;
 export const COPY_CONFIRM_LIMIT = 100 * 1024 * 1024;
@@ -45,6 +45,12 @@ function protectedTablePath(name: string) {
   return environmentPath(name) || name.toLowerCase().split('/').some(part =>
     part === '.aic' || (part.startsWith('.') && IGNORED.has(part)) ||
     /^\.?(?:credentials?|secrets?|tokens?|passwords?|cookies)(?:\.|$)/.test(part));
+}
+// 跨版本展示旧文字只适用于普通源码。配置、凭据标记或含本机路径的文件仍可按既有入口查阅。
+const quoteFile = /\.(?:txt|c|cc|cpp|cxx|h|hpp|cs|gd|lua|js|jsx|ts|tsx|py|shader|hlsl|glsl)$/i;
+const sensitiveQuote = /password|passwd|credential|secret|token|authorization|bearer|cookie|api[ _-]?key|private[ _-]?key|密钥|密码|令牌|凭据|\*\*\*|已(?:打码|脱敏|隐藏)/i;
+function reviewPathHash(relative: string) {
+  return createHash('sha256').update(relative).digest('hex');
 }
 export function isInside(root: string, target: string): boolean {
   const rel = path.relative(root, target);
@@ -777,28 +783,139 @@ export class WorkspaceManager {
     return this.git.checked(['cat-file', 'blob', match[1]!], { ...opts, maxOutput: Number(match[2]) + 1 });
   }
 
+  /** 两端都为 M 仍可能经历同名重建。只证明任务基线以来最近 256 个主线提交或影子快照。 */
+  private async sameQuoteFile(record: WorkspaceRecord, base: string, name: string, env: NodeJS.ProcessEnv) {
+    const options = { ...this.options(record), env };
+    const ref = record.kind === 'copy' ? record.snapshotAfter : 'HEAD';
+    if (!ref) return false;
+    if (ref === base) return true;
+    const history = await this.git.checked(['rev-list','--first-parent','--max-count=257',ref], options);
+    const ancestors = history.toString().trim().split('\n');
+    if (ancestors[0] === base) return true;
+    if (!ancestors.includes(base)) return false;
+    const changes = await this.git.checked(['log','--first-parent','-m','--no-renames','--no-ext-diff','--no-textconv',
+      '--format=%H','--max-count=1','--diff-filter=ADT',base + '..' + ancestors[0],'--',':(literal)' + name], options);
+    return changes.length === 0;
+  }
+
+  /** 新建或单条按需对照时才审查两侧完整普通文件。检查材料只在 Gateway 内短暂使用。 */
+  commentSource(taskId: string, relative: string) {
+    const name = workspaceRelative(relative);
+    return this.exclusive(taskId, () => this.withReviewTree(taskId, async (record, files, tree, env) => {
+      const file = files.find(f => f.path === name);
+      if (!file) return null;
+      const diff = await this.reviewPatch(record, file, tree, env);
+      const unverified = { diff, inspectionText: null };
+      if (diff.patch === null || !diff.patchHash || diff.file.path !== name || !record.baseRef ||
+          file.status !== 'M' || file.oldPath || !quoteFile.test(name) || protectedTablePath(name) ||
+          name.split('/').some(part => part.startsWith('.')) || sensitiveQuote.test(name)) return unverified;
+      if (!await this.sameQuoteFile(record, record.baseRef, name, env)) return unverified;
+      const material = [name];
+      for (const ref of [record.baseRef, tree]) {
+        const blob = await this.tableBlob(record, ref, name, env);
+        if (!blob) return unverified;
+        let text: string;
+        try { text = new TextDecoder('utf-8', { fatal: true }).decode(blob); }
+        catch { return unverified; }
+        if (text.includes('\0') || sensitiveQuote.test(text) || hideWorkspacePaths(text) !== text) return unverified;
+        material.push(text);
+      }
+      return { diff, inspectionText: material.join('\n') };
+    }));
+  }
+
   fileDiff(taskId: string, relative: string): Promise<WorkspaceFileDiff> {
-    return this.fileDiffs(taskId, [relative], diff => diff).then(files => {
+    return this.fileDiffs(taskId, [relative], diff => diff).then(async files => {
       const diff = files.get(relative) ?? fail('workspace.file', '该文件不在任务改动列表中。');
       if (diff.file.path !== relative) throw Errors.forbidden('文件名含有受保护的信息，不能显示文本差异。');
-      return diff;
+      const reason = await this.reviewBlockedReason(taskId, diff);
+      return reason ? { ...diff, reviewBlockedReason: reason } : diff;
+    });
+  }
+
+  private async withReviewTree<T>(taskId: string, read: (record: WorkspaceRecord, files: WorkspaceChange[], tree: string, env: NodeJS.ProcessEnv) => Promise<T>) {
+    const record = await this.checkedRecord(taskId);
+    return this.comparisonObjects(record, async env => {
+      const { result, tree } = await this.changes(record, false, env, record.kind === 'worktree');
+      return read(record, result.files, tree, env);
     });
   }
 
   /** 同一批意见共享一棵比较树；临时 Git 对象在全部文件读完后释放。 */
   fileDiffs<T>(taskId: string, paths: readonly string[], select: (diff: WorkspaceFileDiff) => T): Promise<Map<string, T>> {
     const selected = new Set(paths.map(workspaceRelative));
+    return this.exclusive(taskId, () => this.withReviewTree(taskId, async (record, files, tree, env) => {
+      const patches = new Map<string, T>();
+      for (const file of files) {
+        if (selected.has(file.path)) patches.set(file.path, select(await this.reviewPatch(record, file, tree, env)));
+      }
+      return patches;
+    }));
+  }
+
+  private async reviewBlockedReason(taskId: string, diff: WorkspaceFileDiff) {
+    if (!diff.patchHash || diff.patch === null) return;
+    const names = [diff.file.path, ...(diff.file.oldPath ? [diff.file.oldPath] : [])];
+    const reason = '该文件含有受保护的信息，无法标记已阅。';
+    if (names.some(protectedTablePath)) return reason;
+    const policy = this.tablePrivacy;
+    if (!policy) return;
+    const text = names.join('\n') + '\n' + diff.patch;
+    const redact = new HandoffRedactor([...await policy.secrets.forRedaction(text), ...policy.sessionSecrets(taskId)]);
+    if (redact.text(text) !== text) return reason;
+  }
+
+  listFileReviews(taskId: string): Promise<WorkspaceFileReviews> {
     return this.exclusive(taskId, async () => {
-      const record = await this.checkedRecord(taskId);
-      return this.comparisonObjects(record, async env => {
-        const { result, tree } = await this.changes(record, false, env, record.kind === 'worktree');
-        const patches = new Map<string, T>();
-        for (const file of result.files) {
-          if (selected.has(file.path)) patches.set(file.path, select(await this.reviewPatch(record, file, tree, env)));
+      const rows = this.db.all<{ path_hash: string; patch_hash: string }>(
+        'SELECT path_hash, patch_hash FROM workspace_file_reviews WHERE task_id=?', taskId);
+      if (!rows.length) return { items: [] };
+      const saved = new Map(rows.map(row => [row.path_hash, row.patch_hash]));
+      const policy = this.tablePrivacy;
+      const startingSecrets = new Set(policy?.sessionSecrets(taskId));
+      const items = await this.withReviewTree(taskId, async (record, files, tree, env) => {
+        const items: WorkspaceFileReviews['items'] = [];
+        for (const file of files) {
+          const previous = saved.get(reviewPathHash(file.path));
+          const priorVersion = previous ?? (file.oldPath ? saved.get(reviewPathHash(file.oldPath)) : undefined);
+          if (!priorVersion) continue;
+          const diff = await this.reviewPatch(record, file, tree, env);
+          if (diff.file.path !== file.path || !diff.patchHash || await this.reviewBlockedReason(taskId, diff)) continue;
+          items.push({ path: file.path, patchHash: priorVersion, state: previous === diff.patchHash ? 'reviewed' : 'outdated' });
         }
-        return patches;
+        return items;
       });
+      if (!items.length || !policy) return { items };
+      // 较早核完的文件名仍在等待其他文件和 Git 清理。发布前再次核对本批对外字段。
+      const keys = await policy.secrets.forRedaction(items.map(item => item.path).join('\n'));
+      const current = policy.sessionSecrets(taskId);
+      if (current.some(value => !startingSecrets.has(value))) throw Errors.conflict('审阅期间会话凭据已更新，请刷新已阅状态。');
+      const redact = new HandoffRedactor([...keys, ...startingSecrets, ...current]);
+      return { items: items.filter(item => redact.text(item.path) === item.path) };
     });
+  }
+
+  setFileReview(taskId: string, input: WorkspaceFileReviewBody): Promise<WorkspaceFileReviewResult> {
+    const relative = workspaceRelative(input.path);
+    return this.exclusive(taskId, () => this.withReviewTree(taskId, async (record, files, tree, env) => {
+      const file = files.find(f => f.path === relative);
+      if (!file) throw Errors.conflict('所选文件已不在当前改动中，请刷新改动列表。');
+      const diff = await this.reviewPatch(record, file, tree, env);
+      if (diff.file.path !== relative || await this.reviewBlockedReason(taskId, diff)) throw Errors.forbidden('受保护的文件无法标记已阅。');
+      if (diff.patch === null || diff.patchHash !== input.patchHash) throw Errors.conflict('文件差异已变化或无法核对，请刷新后重新审阅。');
+      const task = this.db.get<{ status: string }>('SELECT status FROM tasks WHERE id=?', taskId);
+      if (!task || ['merged','discarded'].includes(task.status)) throw Errors.invalidState('任务已结束，无法更改已阅标记。');
+      const pathHash = reviewPathHash(relative);
+      if (input.reviewed) {
+        this.db.run(`INSERT INTO workspace_file_reviews(task_id,path_hash,patch_hash) VALUES(?,?,?)
+          ON CONFLICT(task_id,path_hash) DO UPDATE SET patch_hash=excluded.patch_hash`, taskId, pathHash, input.patchHash);
+      } else {
+        const saved = this.db.get<{ patch_hash: string }>('SELECT patch_hash FROM workspace_file_reviews WHERE task_id=? AND path_hash=?', taskId, pathHash);
+        if (saved && saved.patch_hash !== input.patchHash) throw Errors.conflict('其他页面已标记另一个版本，请刷新后核对。');
+        this.db.run('DELETE FROM workspace_file_reviews WHERE task_id=? AND path_hash=? AND patch_hash=?', taskId, pathHash, input.patchHash);
+      }
+      return { path: relative, patchHash: input.patchHash, state: input.reviewed ? 'reviewed' : 'unreviewed' };
+    }));
   }
 
   private async reviewPatch(record: WorkspaceRecord, file: WorkspaceChange, tree: string, env: NodeJS.ProcessEnv): Promise<WorkspaceFileDiff> {

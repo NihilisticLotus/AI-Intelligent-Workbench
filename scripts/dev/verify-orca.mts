@@ -25,7 +25,11 @@ const gitEnv = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: pr
 const git = (args: string[]) => execFileSync('git', args, { cwd: projectDir, env: gitEnv, stdio: 'pipe', windowsHide: true });
 git(['init', '-b', 'main']);
 writeFileSync(path.join(projectDir, 'jump.txt'), 'gravity = 9.8\njumpSpeed = 10\n');
-git(['add', 'jump.txt']);
+const curveName = '关卡曲线.txt';
+const curveBase = Array.from({length:260}, (_,i) => '第 ' + (i+1) + ' 关，音量 5');
+const curveEdit = curveBase.map((line,i) => (i>=3 && i<=5 || i===11 || i>=19 && i<220) ? line.replace('音量 5','音量 7') : line);
+writeFileSync(path.join(projectDir, curveName), curveBase.join('\n') + '\n');
+git(['add', 'jump.txt', curveName]);
 git(['-c', 'user.name=验收', '-c', 'user.email=fixture@example.invalid', 'commit', '-m', '初始曲线']);
 
 const t = await startLanGateway(
@@ -77,7 +81,7 @@ try {
       if (msg.error) p.reject(Error(msg.error.message));
       else p.resolve(msg.result);
     }
-    if (msg.method === 'Runtime.exceptionThrown') errors.push(msg.params.exceptionDetails.text);
+    if (msg.method === 'Runtime.exceptionThrown') errors.push(msg.params.exceptionDetails.exception?.description ?? msg.params.exceptionDetails.text);
   };
   const send = (method: string, params: object = {}) =>
     new Promise<any>((resolve, reject) => {
@@ -90,7 +94,10 @@ try {
     return r.result.value;
   }
   const view = '(Array.from(document.querySelectorAll("dialog[open]")).at(-1)||document)';
-  diagnose = async () => String(await evaluate(`JSON.stringify({hash:location.hash,text:(${view}.innerText??'').slice(0,500)})`));
+  diagnose = async () => JSON.stringify({ errors: errors.slice(-2), view: await evaluate(`({
+    hash:location.hash,text:(${view}.innerText??document.body.innerText).slice(0,500),
+    changes:document.querySelector('.changes-panel')?.innerText.slice(0,1200)
+  })`) });
   const button = (label: string) =>
     `Array.from(${view}.querySelectorAll('button')).find(x=>x.getClientRects().length&&!x.disabled&&(x.innerText.trim()===${JSON.stringify(label)}||x.getAttribute('aria-label')===${JSON.stringify(label)}))`;
   const buttonIncludes = (part: string) =>
@@ -230,7 +237,7 @@ try {
   const latestFiles = element('ul[aria-label="最近完成轮的改动文件"]');
   const currentFiles = element('ul[aria-label="改动文件"]');
   const table = element('.workspace-table');
-  const chooseFile = (name: string) => click(`Array.from(${currentFiles}.querySelectorAll('button')).find(el=>el.textContent.includes(${JSON.stringify(name)}))`);
+  const chooseFile = (name: string) => click(`Array.from(${currentFiles}?.querySelectorAll('button') ?? []).find(el=>el.textContent.includes(${JSON.stringify(name)}))`);
   await press('最近完成轮');
   await check(latestFiles + '?.innerText.includes(' + JSON.stringify(tableName) + ')');
   assert.equal(await evaluate(latestFiles + ".innerText.includes('jump.txt')"), false);
@@ -335,6 +342,48 @@ try {
   await check("document.body.innerText.includes('仍发送旧意见')");
   await shot('diff-comment-outdated');
 
+  // 桌面审阅多行、折叠和分段。在真实 Git 基准上留下一份有版本的已阅标记。
+  writeFileSync(path.join(childWorktree,curveName),curveEdit.join('\n') + '\n');
+  await press('刷新');
+  await chooseFile(curveName);
+  await press('并排对照');
+  await check("document.querySelector('.diff-table.review-split')");
+  await click(buttonIncludes('行上下文'));
+  await press('下一段');
+  await press('上一段');
+  await press('选择多行');
+  await press('选取新文件第 4 行');
+  await press('选取新文件第 6 行');
+  const sample = '曲线离线样例记号';
+  await s.secrets.save(sample);
+  const curveNote = '第 4 至 6 关的音量需要复听';
+  await type(element('#diff-comment-input'), curveNote + '，参考 ' + sample + '。试听 “/样例/声音 样本.wav” 后确认。');
+  await press('保存意见');
+  await check("Array.from(document.querySelectorAll('.diff-comment-card')).some(c=>c.innerText.includes(" + JSON.stringify(curveNote) + "))");
+  await press('标为已阅');
+  await check(button('撤销已阅'));
+  await shot('range-split-reviewed');
+  const rangeList = await t.api('GET', commentsUrl, {token:reviewer});
+  assert.equal(rangeList.json.items.find((c: {body:string}) => c.body.includes(curveNote))?.endLine,6);
+
+  await press('导出意见摘要');
+  const pickNote = "Array.from(document.querySelectorAll('dialog[open] label')).find(l=>l.innerText.includes(" + JSON.stringify(curveNote) + ")).querySelector('input')";
+  await click(pickNote);
+  await press('预览摘要');
+  const summaryText = "document.querySelector('.review-summary-dialog textarea')";
+  await check(summaryText + "?.value.includes('4 至 6') || " + summaryText + "?.value.includes('4至6')");
+  const previewText = await evaluate(summaryText + '.value');
+  assert.ok(previewText.includes(curveNote) && previewText.includes('***') && !previewText.includes(sample));
+  assert.ok(previewText.includes('试听 “（已隐藏路径）” 后确认。') && !previewText.includes('/样例/'));
+  assert.ok(!previewText.includes('音量 7') && !previewText.includes('jump.txt'));
+  // 隔离剪贴板接收端，核对浏览器交给平台的完整文字，不改动正在使用的系统剪贴板。
+  await evaluate("Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async value=>{window.__reviewCopy=value}}});true");
+  await press('复制摘要');
+  await check("document.querySelector('.review-summary-dialog [role=status]')?.innerText.includes('已复制')");
+  assert.equal(await evaluate('window.__reviewCopy'),previewText);
+  await shot('range-summary-preview');
+  await press('关闭摘要');
+
   // 6. 看板多工作树视图：显示岗位名与讨论室子任务标签 + 查看改动入口
   await press('看板');
   await check("document.querySelector('.board-scroll')?.innerText.includes('岗位：数值设计')");
@@ -388,6 +437,8 @@ try {
     // 本机浏览器仍保持连接，手机用独立地址与设备身份。
     const desktopTab = await fetch(debug + '/json/new?' + encodeURIComponent('http://127.0.0.1:' + t.port), { method: 'PUT' });
     assert.equal(desktopTab.ok, true);
+    // 保活标签已取得前台，将后续点按和截图交还给正在模拟手机的标签。
+    await send('Page.bringToFront');
     const pairing = await t.api('POST', '/pairing/local-code', { token: localToken });
     assert.equal(pairing.status, 200);
     await send('Page.navigate', { url: 'http://' + LAN_ALIAS + ':' + t.port + '/' });
@@ -409,8 +460,29 @@ try {
     await press('最近完成轮');
     await check(latestFiles + '?.innerText.includes(' + JSON.stringify(tableName) + ')');
     await press('任务累计');
-    await chooseFile(tableName);
-    await press('配表预览');
+    // ISSUE-0216：手指按下后补丁刚好返回，抬起时仍须命中同一个预览按钮。
+    let heldPatch: string | undefined;
+    const holdPatch = (event: MessageEvent) => {
+      const message = JSON.parse(String(event.data));
+      if (message.method === 'Fetch.requestPaused') heldPatch = message.params.requestId;
+    };
+    ws.addEventListener('message', holdPatch);
+    try {
+      await send('Fetch.enable', { patterns: [{ urlPattern: '*/changes/file*' + encodeURIComponent(tableName), requestStage: 'Response' }] });
+      await chooseFile(tableName);
+      await until(() => heldPatch, '等待配表的文本补丁');
+      const preview = button('配表预览');
+      const point = await evaluate(`(()=>{const el=${preview};el.scrollIntoView({block:'center'});const r=el.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`);
+      await send('Input.dispatchMouseEvent', { type:'mousePressed', ...point, button:'left', clickCount:1 });
+      await send('Fetch.continueRequest', { requestId:heldPatch });
+      await check("document.querySelector('.change-detail .review-mark-control button')");
+      const stillUnderPointer = await evaluate(`(${preview}).contains(document.elementFromPoint(${point.x},${point.y}))`);
+      await send('Input.dispatchMouseEvent', { type:'mouseReleased', ...point, button:'left', clickCount:1 });
+      assert.equal(stillUnderPointer, true, '补丁返回后，手机上的配表预览仍须留在按下的位置');
+    } finally {
+      await send('Fetch.disable');
+      ws.removeEventListener('message', holdPatch);
+    }
     await check(table + "?.innerText.includes('0.75')");
     const scroll = element('[role="region"][aria-label="配表内容"]');
     assert.equal(await evaluate(`(()=>{const el=${scroll};el.scrollLeft=120;return el.scrollLeft>0})()`), true, '超宽配表应允许表内横滚');
@@ -423,6 +495,48 @@ try {
     assert.equal(await evaluate("!!document.querySelector('.change-detail')"), false);
     assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth + 1'), true);
     await shot('removed-selection-lan');
+    await chooseFile(curveName);
+    await check(button('撤销已阅'));
+    const changedCurve = [...curveEdit];
+    changedCurve[3] = '第 4 关，音量改为 9';
+    writeFileSync(path.join(childWorktree,curveName),changedCurve.join('\n') + '\n');
+    await press('刷新');
+    await check(currentFiles + "?.innerText.includes('需重新审阅')");
+    await check("document.querySelector('.diff-table') && !document.querySelector('.diff-table.review-split')");
+    const staleCard = "Array.from(document.querySelectorAll('.diff-comment-card.is-outdated')).find(c=>c.innerText.includes(" + JSON.stringify(curveNote) + "))";
+    await check(staleCard);
+    await click(staleCard + "?.querySelector('summary')");
+    await check(staleCard + ".querySelector('.review-compare')?.innerText.includes('音量改为 9')");
+    const oldPane = staleCard + ".querySelector('.review-compare pre')";
+    await check(oldPane + "?.textContent.includes('第 4 关，音量 7')");
+    await shot('range-reopened-lan');
+    // 新受保护的样例不应从已关闭再打开的历史对照中返回。
+    await click(staleCard + ".querySelector('summary')");
+    const {id: protectedSampleId} = await s.secrets.save(curveEdit[3]!);
+    await click(staleCard + ".querySelector('summary')");
+    await check(staleCard + ".querySelector('.review-compare')?.innerText.match(/隐藏|保护/)");
+    assert.ok(!(await evaluate(staleCard + ".querySelector('.review-compare').innerText")).includes(curveEdit[3]));
+    s.secrets.delete(protectedSampleId);
+    await press('选择多行');
+    await press('选取原文件第 4 行');
+    await press('选取原文件第 5 行');
+    const mobileNote = '手机核对旧音量';
+    await type(element('#diff-comment-input'),mobileNote);
+    await press('保存意见');
+    await check("Array.from(document.querySelectorAll('.diff-comment-card')).some(c=>c.innerText.includes(" + JSON.stringify(mobileNote) + "))");
+    const fromPhone = await t.api('GET',commentsUrl,{token:reviewer});
+    const oldRange = fromPhone.json.items.find((c:{body:string})=>c.body===mobileNote);
+    assert.ok(oldRange?.side==='old' && oldRange.oldLine===4 && oldRange.endLine===5);
+    await press('导出意见摘要');
+    await click(pickNote);
+    await press('预览摘要');
+    await check(summaryText + "?.value.includes('位置需复核')");
+    await evaluate("Object.defineProperty(navigator,'clipboard',{configurable:true,value:undefined});true");
+    await press('复制摘要');
+    await check("document.querySelector('.review-summary-dialog [role=status]')?.innerText.includes('已选中摘要')");
+    assert.equal(await evaluate(summaryText + '.selectionEnd - ' + summaryText + '.selectionStart'),(await evaluate(summaryText + '.value')).length);
+    assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth + 1'),true);
+    await shot('range-summary-lan');
   } finally {
     await computer.close();
   }

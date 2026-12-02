@@ -1,5 +1,5 @@
 // 任务、事件、Agent、审批
-import { MergeWorkspaceBody, PrepareWorkspaceBody, RestoreWorkspaceFileBody, MoveQueuedTaskBody } from '@aic/protocol';
+import { MergeWorkspaceBody, PrepareWorkspaceBody, RestoreWorkspaceFileBody, MoveQueuedTaskBody, WorkspaceFileReviewBody } from '@aic/protocol';
 import { Hono } from 'hono';
 import { ApprovalsQuery, CreateTaskBody, EventsQuery, PatchTaskBody, PutTaskDraftBody, TasksQuery, type TaskDraft } from '@aic/protocol';
 import { IndependentTaskOptions, PutIndependentTaskBody, IndependentRecoveryBody, IndependentHistoryQuery, IndependentCheckpointBody } from '@aic/protocol';
@@ -71,6 +71,15 @@ export function taskRoutes(s: Services) {
   r.post('/tasks/:id/workspace/prepare', async (c) => { await readBody(c, PrepareWorkspaceBody); return c.json(await s.tasks.confirmWorkspace(c.req.param('id'))); });
   r.get('/tasks/:id/changes', async c => { const id = c.req.param('id'); return c.json(await s.tasks.workspaceOperation(id, manager => manager.diff(id))); });
   r.get('/tasks/:id/changes/file', async c => { const id = c.req.param('id'); return c.json(await s.tasks.workspaceOperation(id, manager => manager.fileDiff(id, c.req.query('path') ?? ''))); });
+  r.get('/tasks/:id/changes/reviews', async c => {
+    const id = c.req.param('id');
+    if (['merged','discarded'].includes(s.tasks.get(id).status)) return c.json({ items: [] });
+    return c.json(await s.tasks.workspaceOperation(id, manager => manager.listFileReviews(id)));
+  });
+  r.put('/tasks/:id/changes/reviews', async c => {
+    const id = c.req.param('id'), input = await readBody(c, WorkspaceFileReviewBody);
+    return c.json(await s.tasks.workspaceOperation(id, manager => manager.setFileReview(id, input)));
+  });
   r.get('/tasks/:id/changes/latest-turn', c => c.json(s.tasks.latestTurnChanges(c.req.param('id'))));
   r.get('/tasks/:id/changes/table', async c => {
     const id = c.req.param('id');

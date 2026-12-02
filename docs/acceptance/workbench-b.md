@@ -4,6 +4,7 @@
 |---|---|
 | 日期 | 2026-12-03 |
 | 基线 | `749e6ee` |
+| 实现提交 | `2680f57` 副本与跨项目返回，`58ab546` 关服与交接，`75eea5e` 长会话恢复与本批验收。 |
 | 结论 | 三项功能通过离线回归与四套真实 Edge 验收。实体手机补验单独跟踪于 [ISSUE-0222](../issues/ISSUE-0222-workbench-b-physical-phone.md)。 |
 | 环境 | Windows、Microsoft Edge 158.0.4370.45、Node 24.14.0、Git 2.49.0.windows.1；一次性 Git 项目、复制副本、Gateway 数据和浏览器身份；演示岗位、内存凭据保管库 |
 | 计划 | [第二阶段 §9.2、§9.3](../plans/phase-2.md) |
@@ -57,6 +58,8 @@
 | `node node_modules/tsx/dist/cli.mjs scripts/dev/verify-history-b.mts` | `HISTORY_B_OK`。360 条、20 轮、前翻后的原阅读行、审批过期和长回合重试均实测。 |
 | `node node_modules/tsx/dist/cli.mjs scripts/dev/verify-room.mts` | 通过。106 个讨论室事件，实操岗位发言、会审、侧聊草稿与手机窄屏。 |
 | `node node_modules/tsx/dist/cli.mjs scripts/dev/verify-orca.mts` | `ORCA_BROWSER_OK`。2 次离线审批，旧行批注拦截、重选、保存和配对端审阅均通过。 |
+
+提交检查清理了浏览器测试辅助文件末尾的一个空行。核对该文件的 TypeScript 编译输出一致后，复跑使用它的两套 B 专项 Edge 脚本，均通过。工作区测试与生产构建的输入保持相同。
 
 单独导出仅含副本回收和项目切换的提交内容，在仓库外离线安装锁定依赖。该版本独立通过四工作区类型检查、生产构建与项目书签的两项回归。
 

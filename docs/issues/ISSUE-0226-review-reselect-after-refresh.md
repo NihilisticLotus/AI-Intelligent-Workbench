@@ -21,3 +21,4 @@
 
 - 2026-12-03 在修改产品代码前，离线 Edge 读取新版内容、显示过期提示后，断言「已失效行不能保存旧意见」失败，实际按钮仍可用。
 - 回归通过真实鼠标操作选中显示 `jumpSpeed = 13` 的行，检查该行高亮、编辑器位于该行下方及原草稿仍在。对失效草稿按 Enter，再选新行保存，网络断言要求创建请求依次收到 409 和 201。完整脚本通过，离线审批计数为 2。见 `scripts/dev/verify-orca.mts:201`、[过期提示与保留的草稿](../acceptance/assets/workbench-b/review-anchor-conflict.png)和[本批验收记录](../acceptance/workbench-b.md)。
+- 2026-12-03 修复与回归已提交于 `75eea5e`。

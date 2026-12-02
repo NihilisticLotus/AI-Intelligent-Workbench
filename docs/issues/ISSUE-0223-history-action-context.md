@@ -20,3 +20,4 @@
 
 - 2026-12-03 `packages/gateway/test/task-history.test.ts` 在用户指令后写入超过 96 条事件。定位接口加入前返回 404，加入后返回正确的消息头，可还原原指令且不能读取另一任务。实现位于 `packages/gateway/src/task-history.ts:15`。
 - 2026-12-03 `apps/web/src/api/pagination.test.ts` 的「从旧行恢复时执行操作只看最新页」分别构造旧轮和当前任务说明，断言恢复定位时重试取到「当前操作」。见[本批验收](../acceptance/workbench-b.md)。
+- 2026-12-03 修复与回归已提交于 `75eea5e`。

@@ -228,3 +228,5 @@
 | [ISSUE-0224](ISSUE-0224-workspace-registered-project.md) | 副本下另一个已登记项目即使没有任务也可能被回收 | fixed | bug | 2026-12-03 | 2026-12-03 |
 | [ISSUE-0225](ISSUE-0225-workspace-artifact-reclaim-race.md) | 交付工件写入与回收核对并行时误报新改动 | fixed | bug | 2026-12-03 | 2026-12-03 |
 | [ISSUE-0229](ISSUE-0229-edge-workbench-settle.md) | 刷新副本清单时仍可点击尚未就绪的预览 | fixed | bug | 2026-12-03 | 2026-12-03 |
+| [ISSUE-0227](ISSUE-0227-gateway-shutdown-inflight.md) | 关闭 Gateway 时交接中的请求可能访问已关闭的数据库 | fixed | bug | 2026-12-03 | 2026-12-03 |
+| [ISSUE-0228](ISSUE-0228-handoff-fixture-waits.md) | 交接验收用夹具计时误判真实收据 | fixed | 验收未通过 | 2026-12-03 | 2026-12-03 |

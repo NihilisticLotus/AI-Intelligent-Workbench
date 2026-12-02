@@ -61,10 +61,13 @@ export function attachWs(server: Server, s: Services) {
     handleProtocols: (protocols) => (protocols.has(WS_SUBPROTOCOL) ? WS_SUBPROTOCOL : false),
   });
   const cache = new OpCache();
+  const inFlight = new Set<Promise<AckFrame>>();
+  let stopping = false;
   const byDevice = new Map<string, Set<() => void>>();
   let connSeq = 0;
 
   const upgrade = (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+    if (stopping) return reject(socket, 403, '工作台正在退出');
     const url = new URL(req.url ?? '/', 'http://x');
     if (url.pathname !== WS_PATH) return reject(socket, 403, '没有这个地址');
     // 握手同样校验 Host / Origin / 凭据
@@ -180,6 +183,7 @@ export function attachWs(server: Server, s: Services) {
     };
 
     ws.on('message', async (raw, isBinary) => {
+      if (stopping) return;
       if (isBinary || revoked || ws.readyState !== ws.OPEN) return;
       let json: unknown;
       try { json = JSON.parse(raw.toString()); } catch { json = undefined; }
@@ -209,6 +213,9 @@ export function attachWs(server: Server, s: Services) {
           },
         );
         cache.set(key, p);
+        inFlight.add(p);
+        const operation = p;
+        void operation.then(() => inFlight.delete(operation), () => inFlight.delete(operation));
       }
       send(await p);
     });
@@ -236,9 +243,12 @@ export function attachWs(server: Server, s: Services) {
   return {
     addServer,
     close() {
+      stopping = true;
       detach();
       for (const c of wss.clients) c.terminate();
       wss.close();
+      // 去重缓存会淘汰旧项。在途命令始终保留到完成，包括来自已经断开的客户端的命令。
+      return Promise.allSettled([...inFlight]);
     },
   };
 }

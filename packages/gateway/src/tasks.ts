@@ -148,6 +148,7 @@ class SlotBusyError extends Error {
 }
 
 export class TaskService {
+  private readonly stopping = new AbortController();
   private readonly turnPathSecrets: (content:string) => Promise<string[]>;
   readonly memory: TaskMemory;
   history?: HistoryAccess;
@@ -1103,6 +1104,7 @@ export class TaskService {
 
   /** 发一条用户消息并在后台跑一轮 */
   private startTurn(taskId: string, text: string, attachments: AttachmentInfo[] = [], inputs: PromptAttachment[] = [], handoff?: {record:HandoffRecord;original:TaskRow;input:PromptInput}, triggerSource: TaskSource = 'manual', receipt?: (messageId: string) => void): string {
+    if (this.stopping.signal.aborted) throw Errors.invalidState('工作台正在退出，请重新打开后再发送');
     const messageId = newId('m');
     this.db.tx(() => {
       receipt?.(messageId);
@@ -1451,6 +1453,7 @@ export class TaskService {
     this.configuring.add(taskId);
     try {
       const outgoing=await this.handoffs.attachments(taskId,a.inputs,target);
+      if (this.stopping.signal.aborted) throw Errors.invalidState('工作台正在退出，请重新打开后再交接');
       const {record,pending}=await this.handoffs.prepare(taskId,target,text,attachmentIds,options,outgoing.values,reverseOf);
       if(pending)return {taskId,messageId:record.id,pendingHandoffId:record.id};
       let replacing=false;
@@ -1460,9 +1463,10 @@ export class TaskService {
         if(outgoing.values.length && this.workspaces?.get(taskId)) await this.workspaces.writeTaskArtifacts(taskId,new Map([['.aic/TASK.md',summary]]));
         const content=await this.handoffs.input(taskId,record,summary,text,outgoing,row.permission_level,options.forceH2 && !reverseOf ? 'redo':'return');
         this.handoffs.progress(taskId,record.id,'send','running');
+        if (this.stopping.signal.aborted) throw Errors.invalidState('工作台正在退出，请重新打开后再交接');
         await this.releaseForHandoff(taskId,row.agent,destination);
         replacing=true;
-        const rt=await this.startHandoffRuntime(taskId,record.id,target);
+        const rt=await this.startHandoffRuntime(taskId,record.id,target,this.stopping.signal);
         // 切回时恢复检查点放在新会话已启动之后；之后任一步失败，按本次交接自己的检查点还原（undoReturnRestore）。
         if(restore) {
           if(!record.document.meta.checkpoint)throw Errors.invalidState('当前工作副本无法生成检查点，不能恢复');
@@ -1889,11 +1893,16 @@ export class TaskService {
     return a;
   }
 
+  stopAccepting() { this.stopping.abort(); }
+
   /** 关闭：中断所有执行中的任务，关闭全部 Agent 会话 */
-  async shutdown() {
+  async shutdown(inbound?:Promise<unknown>) {
+    this.stopAccepting();
     await this.roomLifecycle?.close();
     if (this.idleTimer) { clearInterval(this.idleTimer); this.idleTimer = null; }
     for (const abort of this.turnAborts.values()) abort.abort();
+    // 先取消已启动的回合，再等待尚在预检的发送或交接，最后关闭其引用的会话。
+    await inbound;
     await Promise.allSettled([...this.turns]);
     for (const pending of this.changeTimers.values()) { clearTimeout(pending.timer); pending.resolve(); }
     this.changeTimers.clear();

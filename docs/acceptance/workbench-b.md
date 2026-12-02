@@ -34,3 +34,7 @@
 两份 Edge 设备会话分别使用电脑和局域网配对入口。桌面在「声音制作」留下草稿，切回「关卡制作」打开原任务，再返回时草稿仍在。已合并副本预览后新增笔记，该副本被保留，同批干净副本被回收。制作人可重开已回收任务阅读交付记录。手机分别走了一次电脑拒绝和重新发起后允许。截图见[项目切换](assets/workbench-b/switch-project.png)、[回收预览](assets/workbench-b/preview-desktop.png)、[逐项回执](assets/workbench-b/reclaim-results.png)、[手机拒绝反馈](assets/workbench-b/reclaim-phone.png)和[冲突文件定位](assets/workbench-b/conflict-file.png)。
 
 本项通过 14 个 Gateway 回收专项与两个项目书签回归。真实 Edge 在两个项目间切换、确认回收并逐项核对实际文件。
+
+## 关闭服务时的交接
+
+待回执交接与已确认的后台回合须在关库前收尾。修复前能稳定复现数据库关闭后仍读取状态，修复后 3 项退出回归通过。单独断开浏览器后任务继续运行。夹具按真实启动事件和交接收据等待，16 项离线交接均通过。见 [ISSUE-0227](../issues/ISSUE-0227-gateway-shutdown-inflight.md) 和 [ISSUE-0228](../issues/ISSUE-0228-handoff-fixture-waits.md)。

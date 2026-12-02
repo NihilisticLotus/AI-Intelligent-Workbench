@@ -261,7 +261,8 @@ async function startGateway(opts: GatewayOptions, dataDir: string, lock: Instanc
   });
   const workspaces = new WorkspaceManager(db, git, dataDir, { secrets, sessionSecrets: id => tasks.sessionSecrets(id) });
   const attachments = new AttachmentService(db, dataDir);
-  rollback.push(() => tasks.shutdown(), () => attachments.close());
+  let startupCommands: Promise<unknown> | undefined;
+  rollback.push(() => tasks.shutdown(startupCommands), () => attachments.close());
   const accessAudit = new AccessAudit(db, log);
   accessAudit.prune();
   const cleanAttachments = () => {
@@ -355,7 +356,7 @@ async function startGateway(opts: GatewayOptions, dataDir: string, lock: Instanc
   rollback.push(() => {
     if (server.listening) return new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });
   });
-  rollback.push(() => ws.close());
+  rollback.push(() => { tasks.stopAccepting(); startupCommands = ws.close(); });
 
   async function listenLan(address: string) {
     const listener = createAdaptorServer({ fetch: app.fetch }) as Server;
@@ -397,40 +398,53 @@ async function startGateway(opts: GatewayOptions, dataDir: string, lock: Instanc
   void agentSvc.startup().catch((e) => log(`检测 Agent 失败：${String(e)}`));
   rollback.length = 0;
   let closing: Promise<void> | undefined;
+  let deferredStorage: Promise<void> | undefined;
   async function shutdown(opts: { deadlineMs?: number; reason?: string; code?: number }) {
     const errors: unknown[] = [];
     async function settle(action: () => unknown) {
       try { await action(); } catch (error) { errors.push(error); }
     }
     clearInterval(cleanupTimer);
+    tasks.stopAccepting();
+    const commands = ws.close();
     await settle(() => independentDiscovery.close());
     await settle(() => lan.stop());
     await settle(() => accessConfirmation.cancelAll());
     await settle(() => lanPairing.stop());
-    await settle(() => ws.close());
     await settle(() => agentSvc.shutdown());
-    const graceful = Promise.all([settle(() => tasks.shutdown()), settle(() => mcp.close()), settle(() => attachments.close()),
+    const graceful = Promise.all([settle(() => tasks.shutdown(commands)), settle(() => mcp.close()), settle(() => attachments.close()),
       settle(() => workspaceCleanup), settle(() => workspaces.settle())]);
+    let forced = false;
     if (opts.deadlineMs !== undefined) {
       const timedOut = await Promise.race([graceful.then(() => false), delay(opts.deadlineMs).then(() => true)]);
       if (timedOut) {
         await settle(() => processes.killAllSync());
-        await Promise.race([graceful, delay(2000)]);
+        forced = await Promise.race([graceful.then(() => false), delay(2000).then(() => true)]);
       }
     } else {
       await graceful;
     }
     await settle(() => processes.killAllSync());
     await settle(() => new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); }));
-    await settle(() => db.close());
-    if (dev) await settle(() => rmSync(devCodeFile, { force: true }));
-    await settle(() => lifecycle(dataDir, 'exit', startedAt, errors.length ? '退出收尾失败' : opts.reason ?? '正常退出', errors.length ? 1 : opts.code ?? 0));
-    await settle(() => lock.release());
-    if (errors.length) throw new AggregateError(errors, '工作台退出时部分资源收尾失败');
+    async function closeStorage() {
+      await settle(() => db.close());
+      if (dev) await settle(() => rmSync(devCodeFile, { force: true }));
+      await settle(() => lifecycle(dataDir, 'exit', startedAt, errors.length ? '退出收尾失败' : opts.reason ?? '正常退出', errors.length ? 1 : opts.code ?? 0));
+      await settle(() => lock.release());
+      if (errors.length) throw new AggregateError(errors, '工作台退出时部分资源收尾失败');
+    }
+    if (forced) {
+      // 宿主的关闭截止时间仍有效。若进程继续存活，已回执的回合也须完成收尾后才可释放数据库及实例锁。
+      deferredStorage = graceful.then(closeStorage);
+      void deferredStorage.catch(() => log('工作台退出时部分资源收尾失败'));
+    } else await closeStorage();
   }
   return {
     port, url, services,
-    close(opts = {}) { return closing ??= shutdown(opts); },
+    close(opts = {}) {
+      closing ??= shutdown(opts);
+      return opts.deadlineMs === undefined ? closing.then(() => deferredStorage) : closing;
+    },
   };
 }
 

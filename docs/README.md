@@ -140,3 +140,5 @@
 - [ISSUE-0224 回收检查无任务的已登记项目](issues/ISSUE-0224-workspace-registered-project.md)
 - [ISSUE-0225 回收预览与工件收据的并发核对](issues/ISSUE-0225-workspace-artifact-reclaim-race.md)
 - [ISSUE-0229 刷新副本清单与项目弹框就绪](issues/ISSUE-0229-edge-workbench-settle.md)
+- [ISSUE-0227 关闭工作台时排空交接中的请求](issues/ISSUE-0227-gateway-shutdown-inflight.md)
+- [ISSUE-0228 交接验收按实际开始与收据等待](issues/ISSUE-0228-handoff-fixture-waits.md)

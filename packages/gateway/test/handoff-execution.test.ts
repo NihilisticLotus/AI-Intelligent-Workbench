@@ -3,11 +3,22 @@ import { readFile,writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { createFakeAdapter } from '@aic/adapters';
-import { makeProject, startGw, WsClient, type TestGw } from './helpers';
-import type { PromptInput } from '@aic/protocol';
+import { makeProject, startGw, testGate, WsClient, type TestGw } from './helpers';
+import type { ClientOp, PromptInput } from '@aic/protocol';
 
 let gw:TestGw | undefined;
 afterEach(async()=>{await gw?.stop();gw=undefined;});
+
+// 多回合交接要顺序完成真实工作副本快照、工件写入、发送和切回，与已有交接预览用例取同一整例预算。
+const multiStageTimeout = 60_000;
+
+async function sendHandoff(ws:WsClient,data:Extract<ClientOp,{op:'prompt'}>['data']) {
+  const id=ws.send({op:'prompt',data});
+  // 网页为指定目标的交接预留 180 秒，离线夹具沿用普通网页的 15 秒收据上限，收到即返回。
+  const frame=await ws.waitFor(item=>item.kind==='ack' && item.id===id,15_000);
+  if (frame.kind!=='ack') throw Error('未收到交接应答');
+  return frame;
+}
 
 describe('发送时交接',()=>{
   it.each([
@@ -115,12 +126,13 @@ describe('发送时交接',()=>{
   });
   it.each(['等待','中断'])('当前轮执行中选择%s，只有空闲时才能按目标权限交接',async mode=>{
     const fake=createFakeAdapter({speed:0});
-    let finish: (()=>void) | undefined;
+    const entered=testGate(),finish=testGate();
     let starts=0;
     gw=await startGw({adapters:[{...fake,async spawn(o){
       const c=await fake.spawn(o);
       c.prompt=async(_input,signal)=>{
-        await new Promise<void>(resolve=>{finish=resolve;signal.addEventListener('abort',()=>resolve(),{once:true});});
+        signal.addEventListener('abort',finish.open,{once:true});
+        try { entered.open(); await finish.wait; } finally { signal.removeEventListener('abort',finish.open); }
         return {stopReason:signal.aborted?'cancelled':'end_turn'};
       };return c;
     }},{...fake,id:'codex',async spawn(o){
@@ -128,10 +140,10 @@ describe('发送时交接',()=>{
     }}]});
     const token=await gw.pair(),project=await makeProject(gw,token),s=gw.gw.services;
     const {json:task}=await gw.api('POST','/tasks',{token,body:{projectId:project.id,agent:'fake',permission:'full',prompt:'保护运行中的任务',deferPrompt:true}});
-    await s.tasks.prompt(task.id,'继续当前工作');await expect.poll(()=>!!finish).toBe(true);
+    await s.tasks.prompt(task.id,'继续当前工作');await entered.wait;
     const switchAgent=()=>s.tasks.prompt(task.id,'核对结果',[],{agent:'codex'});
     await expect(switchAgent()).rejects.toThrow('正在执行');expect(starts).toBe(0);
-    if(mode==='中断')await s.tasks.cancel(task.id);else finish!();
+    if(mode==='中断')await s.tasks.cancel(task.id);else finish.open();
     await s.tasks.idle();
     await expect(switchAgent()).rejects.toThrow('仅支持只读或需审批');
     expect(s.db.get('SELECT id FROM handoffs WHERE task_id=?',task.id)).toBeUndefined();
@@ -184,7 +196,7 @@ describe('发送时交接',()=>{
     await s.tasks.idle();
     expect(s.tasks.get(id).agent).toBe('fake');
     expect(s.db.get('SELECT state FROM handoffs WHERE id=?',sent.id)).toEqual({state:'returned'});
-  });
+  },multiStageTimeout);
   it('确认后发送嵌入资源；只更正一次并在前十个工具内告警；按清单恢复并切回指定原生会话',async()=>{
     const fake=createFakeAdapter({speed:0});
     const prompts:PromptInput[]=[];
@@ -223,12 +235,12 @@ describe('发送时交接',()=>{
     const ws=await WsClient.connect(gw.port,token);
     try {
       const next={taskId:task.id,text:'核对现状',target:{agent:'codex' as const}};
-      const pending=await ws.call({op:'prompt',data:next});
+      const pending=await sendHandoff(ws,next);
       expect(pending.ok).toBe(true);
       const id=(pending.result as {pendingHandoffId:string}).pendingHandoffId;
       expect(targetStarted).toBe(0);expect(s.tasks.get(task.id).agent).toBe('fake');
       const url='/tasks/'+task.id+'/handoff/'+id;
-      const ack=await ws.call({op:'prompt',data:{...next,handoff:{confirmedId:id,markdown:'编辑过的交接 Bearer synthetic-confirmation'}}});
+      const ack=await sendHandoff(ws,{...next,handoff:{confirmedId:id,markdown:'编辑过的交接 Bearer synthetic-confirmation'}});
       expect(ack.ok).toBe(true);await s.tasks.idle();
       expect(targetCwd).toBe(task.workspace.path);expect(hasHistory).toBe(true);
       expect(prompts).toHaveLength(2);
@@ -246,7 +258,7 @@ describe('发送时交接',()=>{
       expect(resumed).toEqual([first.agent_session_id]);expect(s.tasks.get(task.id).agent).toBe('fake');
       expect(await readFile(path.join(targetCwd,'Level.cs'),'utf8')).toBe('原版本');
     } finally {await ws.close();}
-  });
+  },multiStageTimeout);
   it('仅附件交接交给当前接收方处理',async()=>{
     const fake=createFakeAdapter({speed:0});
     let received:PromptInput|undefined;
@@ -260,13 +272,13 @@ describe('发送时交接',()=>{
     const file=s.attachments.upload(task.id,'level.txt',Buffer.from('关卡说明'));
     const ws=await WsClient.connect(gw.port,token);
     try {
-      expect((await ws.call({op:'prompt',data:{taskId:task.id,text:'',attachments:[file.id],target:{agent:'codex'}}})).ok).toBe(true);
+      expect((await sendHandoff(ws,{taskId:task.id,text:'',attachments:[file.id],target:{agent:'codex'}})).ok).toBe(true);
       await s.tasks.idle();
       expect(received?.attachments?.map(item=>item.attachmentId)).toEqual([file.id]);
       expect(received?.text).toContain('再继续本轮用户的任务');
       expect(received?.text).not.toContain('等用户发送下一条消息');
     } finally {await ws.close();}
-  });
+  },multiStageTimeout);
   it('已发送环境附件的普通配置在以后的交接、历史和任务说明中继续打码',async()=>{
     const fake=createFakeAdapter({speed:0});
     let received='';
@@ -288,7 +300,7 @@ describe('发送时交接',()=>{
       expect.soft(content).not.toContain(scene);expect.soft(content).not.toContain(weather);
     }
     expect(received).toContain('已选场景');expect(JSON.stringify(history)).toContain('已选场景');
-  });
+  },multiStageTimeout);
   it('交给另一 Agent 的带校验值二进制附件不能暴露命中的密钥字节',async()=>{
     const fake=createFakeAdapter({speed:0});
     const marker='sk-'+'synthetic'.repeat(3);

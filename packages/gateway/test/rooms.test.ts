@@ -33,6 +33,61 @@ function replies(fn:(id:string,i:number,input:string)=>Partial<RoomReply>) {
     gw.gw.services.events.append({taskId:id,sessionId:null,type:'message.done',data:{messageId:'fixture'+count,text:JSON.stringify({summary:'结论'+count,...r})}});
   });
 }
+it('长会审首屏按字节与轮数取最近轮，旧页和单轮大段保留身份与全文',async()=>{
+  const text='中文🔊发言'.repeat(10000), note='请决定角色的起跳距离 · '+'后续事项🔊'.repeat(4800);
+  const db=gw.gw.services.db, path='/tasks/'+root+'/room/history';
+  for(let i=1;i<=18;i++) {
+    db.run("INSERT INTO room_rounds(id,room_id,text,mode,state,posts) VALUES(?,?,?,'lead','done',?)",'轮'+i,root,'议题'+i,
+      JSON.stringify([{taskId:root,roleId:ids[0],kind:'reply',files:[],text:i===18 ? text:'已核对'}]));
+  }
+  db.run("UPDATE room_rounds SET state='paused',note=? WHERE id=?",note,'轮18');
+  const front=await api('GET',path);
+  expect(front.status).toBe(200);
+  expect(Buffer.byteLength(front.text)).toBeLessThan(96*1024);
+  expect(front.json.entries).toHaveLength(8);
+  expect(front.json.entries.at(-1)).toMatchObject({round:{id:'轮18',posts:[]},abbreviated:true});
+  const prev=await api('GET',path+'?before='+front.json.before);
+  expect(prev.json.current).toMatchObject({state:'paused',note:Array.from(note).slice(0,500).join('')});
+  expect(prev.json.entries.at(-1).seq).toBeLessThan(front.json.entries[0].seq);
+  const again=await api('GET',path+'?after='+prev.json.after);
+  expect(again.json.entries.map((e:{seq:number})=>e.seq)).toEqual(front.json.entries.map((e:{seq:number})=>e.seq));
+  let offset:number|null=0, revision:string|undefined, all='', joinedNote='';
+  do {
+    const result=await api('GET',path+'/'+encodeURIComponent('轮18')+'/section?offset='+offset+(revision?'&revision='+revision:''));
+    expect(result.status).toBe(200);
+    expect(Buffer.byteLength(result.text)).toBeLessThan(96*1024);
+    all+=result.json.round.posts.map((p:{text:string})=>p.text).join('');
+    joinedNote+=result.json.round.note;
+    revision=result.json.revision;
+    offset=result.json.nextOffset;
+  }while(offset!==null);
+  expect(all).toBe(text);
+  expect(joinedNote).toBe(note);
+  expect((await api('GET',path+'?anchor=99999999')).status).toBe(404);
+  expect((await api('GET',path+'/'+encodeURIComponent('不存在')+'/section')).status).toBe(404);
+});
+
+it('续读中岗位追加发言时，旧讨论分段返回冲突；重新展开可取回完整新版本',async()=>{
+  const db=gw.gw.services.db, id='open-round', path='/tasks/'+root+'/room/history/'+id+'/section';
+  const post={taskId:root,roleId:ids[0],kind:'reply',files:[],text:'第一份方案'};
+  db.run("INSERT INTO room_rounds(id,room_id,text,mode,state,note,posts) VALUES(?,?,?,'lead','running',?,?)",id,root,'议题','请制作人确认',JSON.stringify([post]));
+  const head=await api('GET',path);
+  const continuation=(offset:number,version:string|undefined)=>path+'?offset='+offset+(version?'&revision='+version:'');
+  expect(head.json.round.posts[0].text).toBe('第一份方案');
+  expect((await api('GET',continuation(head.json.nextOffset,head.json.revision))).json.round.note).toBe('请制作人确认');
+  db.run('UPDATE room_rounds SET posts=? WHERE id=?',JSON.stringify([post,{...post,text:'追加的第二份方案'}]),id);
+  const old=await api('GET',continuation(head.json.nextOffset,head.json.revision));
+  expect(old.status).toBe(409);
+  expect((await api('GET',path+'?offset=1')).status).toBe(400);
+  const current=await api('GET',path);
+  expect(current.json.revision).toMatch(/^[a-f0-9]{64}$/);
+  expect(current.json.revision).not.toBe(head.json.revision);
+  const next=await api('GET',continuation(current.json.nextOffset,current.json.revision));
+  expect(next.json.round.posts[0].text).toBe('追加的第二份方案');
+  const end=await api('GET',continuation(next.json.nextOffset,next.json.revision));
+  expect(end.json).toMatchObject({round:{note:'请制作人确认'},nextOffset:null,revision:current.json.revision});
+});
+
 it('成员范围与点名只能来自当前讨论室',async()=>{
   const body={projectId:project,title:'审查',roleIds:ids,leadId:ids[0]};
   for(const roleIds of [[ids[0]],[ids[0],ids[0]],Array.from({length:6},(_,i)=>String(i))]) expect(CreateRoom.safeParse({...body,roleIds}).success).toBe(false);

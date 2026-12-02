@@ -3,6 +3,7 @@ import type { Services } from './services';
 import { getRole } from './roles';
 import { clipBytes } from './handoff/budget';
 import { taskFiles } from './task-files';
+import { readRoomRound } from './room-history';
 import { Errors, newId } from './util';
 import { wrapProvenance } from './security/provenance';
 
@@ -24,13 +25,13 @@ export class Rooms {
   constructor(private s:Services) {
     s.db.run("UPDATE room_rounds SET state='paused', note='服务重启，本轮已停止，请核对已有结果。' WHERE state='running'");
   }
-  get(taskId:string):Room|null {
+  get(taskId:string,maxRounds?:number):Room|null {
     const room=this.s.db.get<{lead_id:string;members:string}>('SELECT * FROM rooms WHERE task_id=?',taskId);
     if (!room) return null;
-    const rows=this.s.db.all<RoundRow>('SELECT * FROM room_rounds WHERE room_id=? ORDER BY rowid',taskId);
+    const rows=maxRounds===undefined ? this.s.db.all<RoundRow>('SELECT * FROM room_rounds WHERE room_id=? ORDER BY rowid',taskId)
+      : this.s.db.all<RoundRow>('SELECT * FROM room_rounds WHERE room_id=? ORDER BY rowid DESC LIMIT ?',taskId,maxRounds).reverse();
     return Room.parse({taskId,title:this.s.tasks.get(taskId).title,leadId:room.lead_id,members:JSON.parse(room.members),
-      rounds:rows.map(r=>({...r,posts:JSON.parse(r.posts),children:this.s.db.all(
-        'SELECT t.id AS taskId,l.parent_id AS parentId,l.role_id AS roleId,t.title,t.status,t.permission_level AS permission FROM task_links l JOIN tasks t ON t.id=l.task_id WHERE round_id=? ORDER BY l.rowid',r.id)}))});
+      rounds:rows.map(r=>readRoomRound(this.s.db,r))});
   }
   async create(input:CreateRoom) {
     const members=input.roleIds.map(id=>{
@@ -43,8 +44,8 @@ export class Rooms {
     });
     return this.get(root.id)!;
   }
-  start(taskId:string,input:RoomTurn) {
-    const room=this.get(taskId);
+  start(taskId:string,input:RoomTurn,recent=false) {
+    const room=this.get(taskId,3);
     if (!room) throw Errors.notFound('找不到讨论室');
     const parent=this.s.tasks.get(taskId);
     if (parent.workspace?.state!=='ready') throw Errors.invalidState('请先处理主任务的工作副本，再开始讨论');
@@ -53,7 +54,7 @@ export class Rooms {
     const round=new RoomRound(this.s,room,input);
     this.active.set(taskId,round);
     round.done=round.run().finally(()=>this.active.delete(taskId));
-    return this.get(taskId)!;
+    return this.get(taskId,recent?1:undefined)!;
   }
   private activeRound(taskId:string) {
     const root=this.active.get(taskId);

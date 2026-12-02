@@ -23,6 +23,7 @@ interface DraftAnchor {
   lineKind: 'add' | 'remove' | 'context';
   lineText: string;
   patchHash?: string;
+  outdated?: boolean;
   endLine?: number;
 }
 
@@ -98,9 +99,12 @@ export function ChangesPanel({ task, changes, error, refresh }: { task: Task; ch
   }, [task.roleId]);
 
   useEffect(() => {
-    let live = true; setDiff(null); setDiffError(null);
-    if (!selected || !ready || !isolated || showTurn || showTable) return;
-    void api.taskFileDiff(task.id, selected).then(value => { if (live) { setDiff(value); setDiffError(null); } }).catch(e => { if (live) setDiffError(asApiError(e).message); });
+    let live = true; setDiffError(null);
+    if (!selected || !ready || !isolated || showTurn || showTable) { setDiff(null); return; }
+    // 手动刷新及后到的文件清单可先后读取同一版本。保留正在点选的行，待结果到达才替换。
+    setDiff(previous => previous?.file.path === selected ? previous : null);
+    void api.taskFileDiff(task.id, selected).then(value => { if (live) { setDiff(value); setDiffError(null); } })
+      .catch(e => { if (live) { setDiff(null); setDiffError(asApiError(e).message); } });
     return () => { live = false; };
   }, [task.id, selected, changes, ready, isolated, showTurn, showTable, reviewReload]);
 
@@ -177,7 +181,7 @@ export function ChangesPanel({ task, changes, error, refresh }: { task: Task; ch
   }
 
   async function saveNewComment() {
-    if (!anchor || !draftBody.trim() || savingComment) return;
+    if (!anchor || anchorIndex === null || !draftBody.trim() || savingComment) return;
     setSavingComment(true);
     setCommentError(null);
     try {
@@ -198,6 +202,7 @@ export function ChangesPanel({ task, changes, error, refresh }: { task: Task; ch
       setCommentsRev((n) => n + 1);
       toast('已保存改动行意见');
     } catch (e) {
+      if (asApiError(e).code==='resource.conflict') setAnchor(previous=>previous===anchor ? {...anchor,outdated:true} : previous);
       setCommentError(formatApiError(e));
     } finally {
       setSavingComment(false);
@@ -334,7 +339,7 @@ export function ChangesPanel({ task, changes, error, refresh }: { task: Task; ch
   }
   const activeAnchor = anchor && selected === anchor.filePath ? anchor : null;
   const startNumber = activeAnchor?.side === 'old' ? activeAnchor.oldLine : activeAnchor?.newLine;
-  const anchorIndex = activeAnchor && activeAnchor.patchHash === currentDiff?.patchHash && startNumber != null
+  const anchorIndex = activeAnchor && !activeAnchor.outdated && activeAnchor.patchHash === currentDiff?.patchHash && startNumber != null
     ? locations[activeAnchor.side].get(startNumber) ?? null : null;
   const composer = activeAnchor && <div className="diff-comment-composer">
     <label htmlFor="diff-comment-input">{activeAnchor.side === 'old' ? '原文件' : '新文件'}第 {startNumber}{activeAnchor.endLine && '–' + activeAnchor.endLine} 行的意见</label>
@@ -347,7 +352,7 @@ export function ChangesPanel({ task, changes, error, refresh }: { task: Task; ch
       }} />
     <div className="diff-comment-actions">
       <button type="button" className="btn sm" disabled={savingComment} onClick={() => { setAnchor(null); setDraftBody(''); }}>取消</button>
-      <button type="button" className="btn primary sm" disabled={savingComment || !draftBody.trim()} onClick={() => void saveNewComment()}>{savingComment ? '保存中…' : '保存意见'}</button>
+      <button type="button" className="btn primary sm" disabled={anchorIndex === null || savingComment || !draftBody.trim()} onClick={() => void saveNewComment()}>{savingComment ? '保存中…' : '保存意见'}</button>
     </div>
   </div>;
 

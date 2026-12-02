@@ -225,8 +225,13 @@
 | [ISSUE-0217](ISSUE-0217-review-quote-eligibility.md) | 修订对照可能显示无法完整核实的旧摘录 | fixed | bug | 2026-12-02 | 2026-12-02 |
 | [ISSUE-0218](ISSUE-0218-edge-review-background-tab.md) | Edge 验收在后台标签或异步文件清单处中断 | fixed | bug | 2026-12-02 | 2026-12-02 |
 | [ISSUE-0219](ISSUE-0219-workspace-retention-data.md) | 到期清理可能移除交付后又被修改的副本 | fixed | bug | 2026-12-03 | 2026-12-03 |
+| [ISSUE-0220](ISSUE-0220-history-cold-open.md) | 长任务重开时从最早记录开始追赶 | fixed | bug | 2026-12-03 | 2026-12-03 |
+| [ISSUE-0221](ISSUE-0221-room-history-consistency.md) | 会审发言更新与轮询可能打断手动翻阅 | fixed | bug | 2026-12-03 | 2026-12-03 |
+| [ISSUE-0222](ISSUE-0222-workbench-b-physical-phone.md) | B 批次实体手机操作与后台恢复待补验 | open | 待办 | 2026-12-03 |  |
+| [ISSUE-0223](ISSUE-0223-history-action-context.md) | 恢复旧阅读位置时重试操作误取旧轮上下文 | fixed | bug | 2026-12-03 | 2026-12-03 |
 | [ISSUE-0224](ISSUE-0224-workspace-registered-project.md) | 副本下另一个已登记项目即使没有任务也可能被回收 | fixed | bug | 2026-12-03 | 2026-12-03 |
 | [ISSUE-0225](ISSUE-0225-workspace-artifact-reclaim-race.md) | 交付工件写入与回收核对并行时误报新改动 | fixed | bug | 2026-12-03 | 2026-12-03 |
-| [ISSUE-0229](ISSUE-0229-edge-workbench-settle.md) | 刷新副本清单时仍可点击尚未就绪的预览 | fixed | bug | 2026-12-03 | 2026-12-03 |
+| [ISSUE-0226](ISSUE-0226-review-reselect-after-refresh.md) | 已提示批注锚点过期时仍能提交旧版本 | fixed | bug | 2026-12-03 | 2026-12-03 |
 | [ISSUE-0227](ISSUE-0227-gateway-shutdown-inflight.md) | 关闭 Gateway 时交接中的请求可能访问已关闭的数据库 | fixed | bug | 2026-12-03 | 2026-12-03 |
 | [ISSUE-0228](ISSUE-0228-handoff-fixture-waits.md) | 交接验收用夹具计时误判真实收据 | fixed | 验收未通过 | 2026-12-03 | 2026-12-03 |
+| [ISSUE-0229](ISSUE-0229-edge-workbench-settle.md) | 刷新副本清单时仍可点击尚未就绪的预览 | fixed | bug | 2026-12-03 | 2026-12-03 |

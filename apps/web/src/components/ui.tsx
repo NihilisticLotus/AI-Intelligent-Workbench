@@ -6,8 +6,7 @@ import { createStore, useStore } from '../state/store';
 import { announceStore, dismissAlert, errorAlertStore, navigate, showError, toast, toastStore } from '../state/ui';
 import { agentFallback, type StatusShape } from '../lib/format';
 import { TASK_SEND_ACTIONS } from '../lib/agents';
-import { appStore, cancelTask, sendPrompt, startLogin, useApp } from '../state/app';
-import { lastUserText } from '../state/core';
+import { appStore, cancelTask, retryTask, sendPrompt, startLogin, useApp } from '../state/app';
 import { requestAgentTest, requestOpenSwitcher } from './focus';
 import { isRemoteAccess } from '../lib/lan-access';
 
@@ -257,9 +256,7 @@ export function runErrorAction(a: string | ActionLike, onRetryOrCtx?: (() => voi
     case 'task.retry': {
       if (!taskId) break;
       if (ctx.busy) { toast('Agent 正在工作，等这一轮结束再试', 'attn'); return; }
-      const text = lastUserText(appStore.get().logs[taskId] ?? []);
-      if (!text) { toast('没有找到上一条消息，直接在输入框里重新发送吧', 'attn'); return; }
-      sendPrompt(taskId, text).then(() => toast('已重新发送上一条消息'), toastErrorOf);
+      retryTask(taskId).then(sent=>sent ? toast('已重新发送上一条消息') : toast('没有找到上一条消息，直接在输入框里重新发送吧','attn'),toastErrorOf);
       return;
     }
     case 'task.switch_model': case 'switch_model':

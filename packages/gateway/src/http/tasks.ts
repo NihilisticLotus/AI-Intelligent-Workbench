@@ -11,6 +11,8 @@ import { taskFiles } from '../task-files';
 import { AddTaskConstraint, HandoffTarget, HandoffReturnBody } from '@aic/protocol';
 import { previewHandoff } from '../handoff/preview';
 import { auditAccess, confirmRemote, requireLocal } from './access-guard';
+import { TaskHistoryPartQuery, TaskHistoryQuery } from '@aic/protocol';
+import { latestUserHeader, taskHistoryPage, taskHistoryPart } from '../task-history';
 
 export function taskRoutes(s: Services) {
   const r = new Hono<Env>();
@@ -143,6 +145,22 @@ export function taskRoutes(s: Services) {
     return c.body(new Uint8Array(a.bytes));
   });
   r.get('/tasks/:id/attachments/:attId/info', (c) => c.json(s.attachments.get(c.req.param('id'), c.req.param('attId')).info));
+
+  r.get('/tasks/:id/history', c => {
+    const id = c.req.param('id');
+    s.tasks.getRow(id);
+    return c.json(taskHistoryPage(s.db, id, parseQuery(c, TaskHistoryQuery), s.events.lastSeq()));
+  });
+  r.get('/tasks/:id/history/:seq/part', c => {
+    const id = c.req.param('id');
+    s.tasks.getRow(id);
+    return c.json(taskHistoryPart(s.db, id, Number(c.req.param('seq')), parseQuery(c, TaskHistoryPartQuery).offset));
+  });
+  r.get('/tasks/:id/history/latest-user', c => {
+    const id = c.req.param('id');
+    s.tasks.getRow(id);
+    return c.json(latestUserHeader(s.db,id));
+  });
 
   // 任务的事件历史：after 是 seq，nextCursor 是本页最后一个 seq（还有更多时）
   r.get('/tasks/:id/events', (c) => {

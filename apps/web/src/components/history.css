@@ -1,0 +1,6 @@
+.history-tools, .history-sync { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); font-size: var(--fs-13); color: var(--fg-2); }
+.history-sync { padding: var(--sp-2) var(--sp-4); background: var(--bg-2); }
+.stream, .room-history { overflow-anchor: none; }
+@media (max-width: 767px) {
+  .history-tools button, .room-history > button { min-height: 44px; }
+}

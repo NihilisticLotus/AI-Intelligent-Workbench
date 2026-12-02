@@ -1,6 +1,7 @@
 // 应用状态与操作：启动、配对、REST 快照、WebSocket 实时事件、各种用户操作。
 // 网页界面也只是 /api/v1 的普通客户端，这里不做任何“只有本机才能用”的捷径。
 import {
+  TaskHistoryPage, TaskHistoryPart, EventEnvelope as HistoryEnvelope, HistoryOversizedEvent,
   PromptResult, type HandoffTarget, type HandoffSendOptions, ErrorCode, type AgentKind, type AgentLoginBody, type AgentProfile, type ApiError, type CreateProfileBody, type Device,
   type EventEnvelope, type Group, type Hello, type PatchAgentBody, type PatchProfileBody, type PermissionLevel,
   type AttentionItem, type LanPairingStatus, type Project, type Task,
@@ -20,6 +21,7 @@ import { discardSessionDrafts } from './drafts';
 import { createFlusher } from './flush';
 import { authenticatedStartup } from '../api/credentials';
 import { announce, navigate, routeStore } from './ui';
+import { readPosition, savePosition } from './reading-position';
 import { setPref } from './prefs';
 import { requestFocusApproval } from '../components/focus';
 import { isLanHostname, isRemoteAccess, pairCodeFromHash, updateAccessPrompts, type AccessPrompt } from '../lib/lan-access';
@@ -39,6 +41,8 @@ export interface AppState extends CoreState {
   groups: Group[];
   /** 任务历史是否已经从 REST 取回 */
   history: Record<string, 'loading' | 'done' | 'error'>;
+  historyPages: Record<string, HistoryWindow>;
+  approvalSync: 'checking' | 'ready' | 'error';
   devices: Device[] | null;
   /** 1.2：各 Agent 的账号列表（按需从 /profiles 拉取，没拉过时没有这个键） */
   profiles: Partial<Record<AgentKind, AgentProfile[]>>;
@@ -48,7 +52,7 @@ export interface AppState extends CoreState {
 
 export const appStore = createStore<AppState>({
   ...emptyCore(), boot: 'loading', bootError: null, pairRequested: false, initialPairCode: '', hello: null, conn: 'idle',
-  projects: [], groups: [], history: {}, devices: null, profiles: {}, independentCatalogVersion: 0,
+  projects: [], groups: [], history: {}, historyPages: {}, approvalSync: 'checking', devices: null, profiles: {}, independentCatalogVersion: 0,
 });
 export const useApp = <S>(sel: (s: AppState) => S) => useStore(appStore, sel);
 export const useRemoteAccess = () => useApp((s) => isRemoteAccess(s.hello));
@@ -249,11 +253,11 @@ function connectWs() {
         });
         const pending = info.pendingAccess;
         if (pending) accessPromptStore.set(() => pending);
+        void recheckApprovals();
         if (info.restarted) {
-          void Promise.all([api.hello(), api.agents(), api.pendingApprovals()]).then(([hello, agents, approvals]) => {
+          void Promise.all([api.hello(), api.agents()]).then(([hello, agents]) => {
             set((s) => {
               let core: CoreState = s;
-              core = applyApprovalSnapshot(core, approvals, hello.lastSeq);
               core = applyAgentSnapshot(core, agents, hello.lastSeq);
               return { ...s, ...core, hello };
             });
@@ -263,6 +267,7 @@ function connectWs() {
     },
     onState: (conn) => {
       set((s) => ({ ...s, conn }));
+      if (conn !== 'online') { approvalGeneration++; set(s => ({...s, approvalSync:'checking'})); }
       if (conn === 'unauthorized') toUnpaired();
       if (conn === 'online') void resyncAfterReconnect();
     },
@@ -294,7 +299,7 @@ async function resetAndRestart() {
   queue = [];
   accessPromptStore.set(() => []);
   firstOnline = true;
-  set((s) => ({ ...s, ...emptyCore(), history: {}, devices: null, profiles: {} }));
+  set((s) => ({ ...s, ...emptyCore(), history: {}, historyPages:{}, approvalSync:'checking', devices: null, profiles: {} }));
   await startOrFail();
 }
 
@@ -310,7 +315,7 @@ function toUnpaired(initialPairCode?: string) {
   // 凭据已失效（或设备被吊销）：清掉本地保存的密钥 / 令牌
   void creds.clear();
   set((s) => (s.boot === 'unpaired' && initialPairCode === undefined ? s :
-    { ...s, ...emptyCore(), hello: null, projects: [], groups: [], history: {}, profiles: {}, devices: null,
+    { ...s, ...emptyCore(), hello: null, projects: [], groups: [], history: {}, historyPages:{}, approvalSync:'checking', profiles: {}, devices: null,
       boot: 'unpaired', conn: 'idle', pairRequested: false, bootError: null, initialPairCode: initialPairCode ?? '' }));
 }
 
@@ -343,30 +348,148 @@ export async function finishLanPairing(result: Extract<LanPairingStatus, { statu
   await startOrFail();
 }
 
-// ---------- 任务历史 ----------
-let historyGeneration = 0;
-export async function loadHistory(taskId: string) {
-  const generation = historyGeneration;
-  const st = appStore.get().history[taskId];
-  if (st === 'loading' || st === 'done') return;
-  set((s) => ({ ...s, history: { ...s.history, [taskId]: 'loading' } }));
+let approvalGeneration = 0;
+export async function recheckApprovals() {
+  const generation = ++approvalGeneration;
+  set(s=>({...s,approvalSync:'checking'}));
   try {
-    let after = 0;
-    for (;;) {
-      const page = await api.taskEvents(taskId, after, 500);
-      if (generation !== historyGeneration) return;
-      if (page.items.length) set((s) => ({ ...s, ...applyEvents(s, page.items, 'history') }));
-      // 按原始条数和 seq 翻页：跳过的（不认识的）事件不会让分页卡住
-      if (page.nextCursor === null) break;
-      if (page.lastSeq === null || page.lastSeq <= after) throw new Error('任务历史分页没有前进，请重新载入');
-      after = page.lastSeq;
+    const hello = await api.hello();
+    const pending = await api.pendingApprovals();
+    if (generation === approvalGeneration) set(s=>({...s,...applyApprovalSnapshot(s,pending,hello.lastSeq),approvalSync:'ready'}));
+  } catch {
+    if (generation === approvalGeneration) set(s=>({...s,approvalSync:'error'}));
+  }
+}
+
+// ---------- 任务历史 ----------
+interface HistoryWindow {
+  before: number | null;
+  after: number | null;
+  snapshotSeq: number;
+  firstSeq: number;
+  lastSeq: number;
+  latestStart: number;
+  oversized: HistoryOversizedEvent[];
+  splitTurn: boolean;
+  loading: boolean;
+}
+let historyGeneration = 0;
+function addHistoryPage(s: AppState, taskId: string, page: TaskHistoryPage, direction?: 'before' | 'after', current?:TaskHistoryPage) {
+  const previous = direction ? s.historyPages[taskId] : undefined;
+  const missing = new Map((previous?.oversized ?? []).map(row => [row.seq,row]));
+  for (const row of page.oversized) missing.set(row.seq,row);
+  // 历史用于阅读；当前任务与待审批以启动快照及实时事件为准，翻到旧请示不能将它重新激活。
+  const logs = applyEvents(s, current ? [...page.items,...current.items] : page.items, 'history').logs;
+  const seqs = [...page.items,...page.oversized].map(row => row.seq);
+  const present = new Set(logs[taskId]?.map(row=>row.seq));
+  const window:HistoryWindow = {
+    before: direction === 'after' && previous ? previous.before : page.before,
+    after: direction === 'before' && previous ? previous.after : page.after,
+    snapshotSeq:page.snapshotSeq, loading:false,
+    latestStart:previous?.latestStart ?? Math.min(...[...(current??page).items,...(current??page).oversized].map(e=>e.seq),page.snapshotSeq+1),
+    splitTurn:direction === 'after' && previous ? previous.splitTurn : page.splitTurn,
+    firstSeq:Math.min(previous?.firstSeq ?? Infinity, ...seqs),
+    lastSeq:Math.max(previous?.lastSeq ?? 0, ...seqs),
+    oversized:[...missing.values()].filter(row=>!present.has(row.seq)).sort((a,b)=>a.seq-b.seq),
+  };
+  return {...s, logs, history:{...s.history,[taskId]:'done' as const},historyPages:{...s.historyPages,[taskId]:window}};
+}
+
+export async function loadHistory(taskId: string, latest = false) {
+  const generation = historyGeneration, state = appStore.get(), st = state.history[taskId];
+  if (st === 'loading' || (!latest && st === 'done')) return;
+  const device = state.hello?.device.id ?? '';
+  const point = !latest && readPosition(device,taskId);
+  if (latest) savePosition(device,taskId,null);
+  set(s=>({...s,history:{...s.history,[taskId]:'loading'}}));
+  const path = '/tasks/' + encodeURIComponent(taskId) + '/history';
+  try {
+    let page:TaskHistoryPage;
+    try { page = await api.request('GET',path,{parse:TaskHistoryPage,query:point ? {anchor:point.seq} : {}}); }
+    catch (e) {
+      if (!point || !(e instanceof ApiRequestError) || e.status !== 404 || generation !== historyGeneration) throw e;
+      savePosition(device,taskId,null);
+      page = await api.request('GET',path,{parse:TaskHistoryPage});
     }
-    set((s) => ({ ...s, history: { ...s.history, [taskId]: 'done' } }));
+    // 从旧行恢复时另取一页最新上下文，让执行操作只使用当前轮的错误、模型与提示词。
+    const current=point && page.after!==null ? await api.request('GET',path,{parse:TaskHistoryPage,query:{through:page.snapshotSeq}}) : undefined;
+    if (generation === historyGeneration) set(s=>addHistoryPage(s,taskId,page,undefined,current));
   } catch (e) {
     if (generation !== historyGeneration) return;
-    set((s) => ({ ...s, history: { ...s.history, [taskId]: 'error' } }));
+    set(s=>({...s,history:{...s.history,[taskId]:'error'}}));
     throw e;
   }
+}
+
+export async function extendHistory(taskId: string, direction: 'before' | 'after') {
+  const state=appStore.get(), prev=state.historyPages[taskId], cursor=prev?.[direction];
+  if (!prev || cursor == null || prev.loading || state.history[taskId] !== 'done') return;
+  const busy={...prev,loading:true};
+  set(s=>({...s,historyPages:{...s.historyPages,[taskId]:busy}}));
+  try {
+    const page=await api.request('GET','/tasks/'+encodeURIComponent(taskId)+'/history',{
+      query:{[direction]:cursor,through:prev.snapshotSeq},parse:TaskHistoryPage});
+    if (page[direction] !== null && (direction==='before' ? page.before! >= cursor : page.after! <= cursor)) throw Error('对话分页没有前进，请重新读取。');
+    set(s=>s.historyPages[taskId]===busy ? addHistoryPage(s,taskId,page,direction) : s);
+  } finally {
+    set(s=>s.historyPages[taskId]===busy ? {...s,historyPages:{...s.historyPages,[taskId]:prev}} : s);
+  }
+}
+
+/** 阅读和重试共用事件分段校验；只有用户主动操作才下载正文。 */
+async function readHistoryEvent(taskId:string, row:HistoryOversizedEvent, signal?:AbortSignal, progress?:(bytes:number)=>void) {
+  const generation=historyGeneration, bytes=new Uint8Array(row.payloadBytes);
+  let offset=0;
+  while (!signal?.aborted && generation===historyGeneration) {
+    const part=await api.request('GET','/tasks/'+encodeURIComponent(taskId)+'/history/'+row.seq+'/part',{query:{offset},parse:TaskHistoryPart});
+    if (signal?.aborted || generation!==historyGeneration) return;
+    const raw=atob(part.base64);
+    if (part.seq!==row.seq || part.offset!==offset || !raw.length || offset+raw.length>bytes.length) throw Error('长记录分段不一致，请重试。');
+    for (let i=0;i<raw.length;i++) bytes[offset+i]=raw.charCodeAt(i);
+    offset+=raw.length; progress?.(offset);
+    if (part.nextOffset===null) {
+      if (offset!==bytes.length) throw Error('长记录不完整，请重试。');
+      return HistoryEnvelope.parse({...row,data:JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes))});
+    }
+    if (part.nextOffset!==offset) throw Error('长记录游标不连续，请重试。');
+  }
+}
+
+export async function readLongEvent(taskId:string, row:HistoryOversizedEvent, signal:AbortSignal, progress:(bytes:number)=>void) {
+  const event=await readHistoryEvent(taskId,row,signal,progress);
+  if(!event || signal.aborted) return;
+  set(s=>{
+    const window=s.historyPages[taskId];
+    if (!window?.oversized.some(v=>v.seq===row.seq)) return s;
+    return {...s,logs:applyEvents(s,[event],'history').logs,historyPages:{...s.historyPages,[taskId]:{
+      ...window,oversized:window.oversized.filter(v=>v.seq!==row.seq)}}};
+  });
+}
+
+/** 最新一轮本身可能跨数页；通过 Gateway 定位其用户发言，不使用屏幕上旧轮的内容重试。 */
+export async function retryPromptText(taskId:string) {
+  const generation=historyGeneration;
+  const row=await api.request('GET','/tasks/'+encodeURIComponent(taskId)+'/history/latest-user',{parse:HistoryOversizedEvent.nullable()});
+  if(!row) return null;
+  if(generation!==historyGeneration || row.taskId!==taskId || row.type!=='message.user') throw Error('任务状态已变化，请重新打开任务。');
+  const cached=appStore.get().logs[taskId]?.find(e=>e.seq===row.seq);
+  const event=cached??await readHistoryEvent(taskId,row);
+  if (event?.type!=='message.user' || generation!==historyGeneration) throw Error('无法读取这一轮发言，请重新打开任务。');
+  if (appStore.get().logs[taskId]?.some(e=>e.type==='message.user' && e.seq>row.seq)) throw Error('已有更新的发言，请核对后再试。');
+  return event.data.text;
+}
+const retries=new Map<string,Promise<boolean>>();
+export function retryTask(taskId:string) {
+  const active=retries.get(taskId);
+  if(active) return active;
+  const result=retryPromptText(taskId).then(async text=>{
+    if(!text) return false;
+    if(['running','waiting','queued'].includes(appStore.get().tasks[taskId]?.status??'')) throw Error('Agent 正在工作，等这一轮结束再试。');
+    await sendPrompt(taskId,text);
+    return true;
+  }).finally(()=>retries.delete(taskId));
+  retries.set(taskId,result);
+  return result;
 }
 
 // ---------- 指令（WebSocket） ----------
@@ -375,7 +498,7 @@ export const sendPrompt = (taskId: string, text: string, attachments?: string[],
   ws ? ws.request('prompt', { taskId, text, attachments, target, handoff }, target?180_000:undefined).then(value=>PromptResult.parse(value)) : notConnected();
 export const cancelTask = (taskId: string) => (ws ? ws.request('cancel', { taskId }) : notConnected());
 export const approve = (approvalId: string, optionId: string, note?: string, alwaysAllow?:import('@aic/protocol').AlwaysAllowConfirmation) =>
-  ws ? ws.request('approve', { approvalId, optionId, ...(note ? { note } : {}), ...(alwaysAllow ? { alwaysAllow } : {}) },
+  ws && ws.state === 'online' && appStore.get().approvalSync === 'ready' && appStore.get().approvals[approvalId]?.status === 'pending' ? ws.request('approve', { approvalId, optionId, ...(note ? { note } : {}), ...(alwaysAllow ? { alwaysAllow } : {}) },
     alwaysAllow && isRemoteAccess(appStore.get().hello) ? 125_000 : undefined) : notConnected();
 export const switchConfig = (taskId: string, patch: { model?: string; effort?: string; profileId?: string }) =>
   ws ? ws.request('switch', { taskId, ...patch }) : notConnected();

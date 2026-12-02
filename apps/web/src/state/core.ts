@@ -172,6 +172,14 @@ export function mergeRestTask<S extends CoreState>(s: S, t: Task): S {
 export function applyApprovalSnapshot(s: CoreState, list: readonly Approval[], atSeq: number): CoreState {
   const next = { ...s.approvals };
   const seqs = { ...s.entitySeq };
+  const pendingIds = new Set(list.map(a => a.id));
+  for (const a of Object.values(next)) {
+    const key = 'a:' + a.id;
+    if (a.status === 'pending' && !pendingIds.has(a.id) && (seqs[key] ?? 0) <= atSeq) {
+      delete next[a.id];
+      seqs[key] = atSeq;
+    }
+  }
   for (const a of list) {
     const key = 'a:' + a.id;
     if ((seqs[key] ?? 0) <= atSeq) { next[a.id] = a; seqs[key] = atSeq; }
@@ -204,7 +212,7 @@ export interface HandoffItem {
   steps: Partial<Record<EventOf<'handoff.progress'>['data']['step'], EventOf<'handoff.progress'>['data']['status']>>;
   receipt?: EventOf<'session.handoff'>['data'];
 }
-export type TimelineItem =
+export type TimelineItem = { sourceSeq?: number } & (
   | HandoffItem
   | { kind: 'user'; key: string; id: string; text: string; ts: number; attachments?: AttachmentInfo[] }
   | {
@@ -220,7 +228,7 @@ export type TimelineItem =
   | { kind: 'note'; key: string; text: string; ts: number; level?: 'info' | 'warn' }
   /** 会话配置变化（换模型、思考强度）；显示名由界面按 /agents 换算 */
   | { kind: 'config'; key: string; model: string | null; effort: string | null; agent: string | null; ts: number }
-  | { kind: 'error'; key: string; error: ApiError; ts: number };
+  | { kind: 'error'; key: string; error: ApiError; ts: number });
 
 export interface ResolvedInfo { status: Approval['status']; decidedBy: string | null; decidedByName: string | null }
 type AgentItem = Extract<TimelineItem, { kind: 'agent' }>;
@@ -244,7 +252,8 @@ export function buildTimeline(events: readonly EventEnvelope[]): TimelineItem[] 
     for (const m of agentMsgs.values()) if (!m.done) { m.done = true; if (m.thought && m.thoughtEnd === null) m.thoughtEnd = ts; }
   };
 
-  const push = (it: TimelineItem) => { items.push(it); if (it.kind !== 'tools') lastGroup = null; };
+  let sourceSeq = 0;
+  const push = (it: TimelineItem) => { it.sourceSeq = sourceSeq; items.push(it); if (it.kind !== 'tools') lastGroup = null; };
   const agentItem = (id: string, ts: number, forText = false): AgentItem => {
     let it = agentMsgs.get(id);
     // 有的 Agent 把思考和正文放在不同的 messageId 里：紧跟在“只有思考”的消息后面的正文并入同一条
@@ -263,6 +272,7 @@ export function buildTimeline(events: readonly EventEnvelope[]): TimelineItem[] 
   };
 
   for (const ev of events) {
+    sourceSeq = ev.seq;
     switch (ev.type) {
       case 'handoff.progress':
       case 'session.handoff': {
@@ -344,7 +354,7 @@ export function buildTimeline(events: readonly EventEnvelope[]): TimelineItem[] 
         closeOpen(ev.ts);
         const t: ToolItem = { id: ev.data.toolId, kind: ev.data.kind, title: ev.data.title, target: ev.data.target, output: '', state: 'running', summary: null, startTs: ev.ts, endTs: null };
         tools.set(t.id, t);
-        if (!lastGroup) { lastGroup = { kind: 'tools', key: 'tg:' + ev.seq, tools: [] }; items.push(lastGroup); }
+        if (!lastGroup) { lastGroup = { kind: 'tools', key: 'tg:' + ev.seq, sourceSeq: ev.seq, tools: [] }; items.push(lastGroup); }
         lastGroup.tools.push(t);
         break;
       }
@@ -465,7 +475,7 @@ export type TurnStep =
   | Extract<TimelineItem, { kind: 'tools' }>
   | Extract<TimelineItem, { kind: 'approval' }>;
 export interface TurnItem {
-  kind: 'turn'; key: string; agent: string | null; model: string | null;
+  kind: 'turn'; key: string; sourceSeq?:number; agent: string | null; model: string | null;
   usage?: TurnUsage;
   /** 第一段输出的时间、最后一次活动的时间 */
   ts: number; endTs: number;
@@ -514,7 +524,7 @@ export function groupTurns(items: readonly TimelineItem[], usages: ReadonlyMap<s
       }
     }
     const turn: TurnItem = {
-      kind: 'turn', key: 'turn:' + buf[0]!.key, agent: first?.agent ?? null, model: first?.model ?? null,
+      kind: 'turn', key: 'turn:' + buf[0]!.key, sourceSeq: buf[0]!.sourceSeq, agent: first?.agent ?? null, model: first?.model ?? null,
       ts: Number.isFinite(ts) ? ts : 0, endTs, steps, answer, done: !running && !pending, pendingApproval: pending,
     };
     out.push(turn);

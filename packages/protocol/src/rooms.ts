@@ -28,6 +28,22 @@ export const Room = z.object({
   })),
 });
 export type Room = z.infer<typeof Room>;
+const roomRound = Room.shape.rounds.element;
+const roomCursor = z.coerce.number().int().positive();
+export const RoomHistoryQuery = z.object({before:roomCursor.optional(), after:roomCursor.optional(), anchor:roomCursor.optional()}).strict()
+  .refine(q=>[q.before,q.after,q.anchor].filter(v=>v!==undefined).length<=1,'请只指定一个讨论位置');
+export type RoomHistoryQuery = z.infer<typeof RoomHistoryQuery>;
+export const RoomHistoryPage = z.object({
+  current:z.object({seq:roomCursor,state:roomRound.shape.state,note:z.string()}).nullable(),
+  room:Room.omit({rounds:true}), entries:z.array(z.object({seq:roomCursor, round:roomRound, abbreviated:z.boolean()})),
+  before:roomCursor.nullable(), after:roomCursor.nullable(),
+});
+export type RoomHistoryPage = z.infer<typeof RoomHistoryPage>;
+const roomRevision = z.string().regex(/^[a-f0-9]{64}$/);
+export const RoomSectionQuery = z.object({offset:z.coerce.number().int().nonnegative().default(0), revision:roomRevision.optional()}).strict()
+  .refine(q=>q.offset===0 || q.revision!==undefined,'续读需要本轮的版本，请重新展开');
+export const RoomSection = z.object({round:roomRound, nextOffset:z.number().int().positive().nullable(), revision:roomRevision});
+export type RoomSection = z.infer<typeof RoomSection>;
 export const SideQuestion = z.object({question:text, quote:z.string().trim().max(8000).default(''), file:z.string().trim().max(1000).optional()}).strict();
 export const SideAnswer = z.object({id,question:text,quote:z.string(),file:z.string().nullable(),answer:z.string(),model:z.string()});
 export type SideAnswer = z.infer<typeof SideAnswer>;

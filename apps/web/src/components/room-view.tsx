@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Role, Room, type RoomTurn, type Task } from '@aic/protocol';
 import { api, putTask, useApp, useRemoteAccess } from '../state/app';
 import { navigate } from '../state/ui';
@@ -10,6 +10,7 @@ import { ApprovalCard } from './Chat';
 import { Composer } from './Composer';
 import { Feedback, learningRequest, useLearningAction, useLearningRead } from './learning-controls';
 import type { ComponentProps } from 'react';
+import { RoomRoundContent, useRoomHistory } from './room-history';
 import './rooms.css';
 
 export function CreateRoomButton({projectId}:{projectId:string}) {
@@ -40,25 +41,19 @@ function RoomForm({projectId,close}:{projectId:string;close:()=>void}) {
 
 export function RoomView(props:ComponentProps<typeof Composer>) {
   const id=props.task.id, path='/tasks/'+encodeURIComponent(id)+'/room';
-  const [room,setRoom]=useState<Room|null>(null),[error,setError]=useState(''),[revision,reload]=useState(0);
+  const history=useRoomHistory(id),page=history.page,room=page?.room;
+  const {error,setError,refresh}=history;
   const [mode,setMode]=useState<RoomTurn['mode']>('lead'),[split,setSplit]=useState(false),[target,setTarget]=useState('');
   const remote=useRemoteAccess();
   const approvals=useApp(s=>s.approvals), tasks=useApp(s=>s.tasks);
-  const running=room?.rounds.at(-1)?.state==='running';
-  useEffect(()=>{
-    let live=true,timer:ReturnType<typeof setTimeout>;
-    async function read() {
-      try { const r=await api.request('GET',path,{parse:Room});if(live){setRoom(r);setError('');} }
-      catch(e){if(live)setError(formatApiError(e));}
-      if(live)timer=setTimeout(()=>void read(),running?550:4500);
-    }
-    void read();return()=>{live=false;clearTimeout(timer);};
-  },[path,revision,running]);
+  const running=page?.current?.state==='running' || ['running','waiting','queued'].includes(props.task.status);
   const name=(id:string)=>room?.members.find(r=>r.id===id)?.name??'岗位';
   const stateLabel={running:'进行中',done:'已完成',paused:'待制作人处理',cancelled:'已停止'};
-  return <><div className="room-history" aria-label="讨论记录">
+  return <><div className="room-history" aria-label="讨论记录" onScroll={history.remember} ref={history.ref}>
     <h2>讨论室</h2><p>{room?.members.map(m=>m.id===room.leadId?m.name+'（主理人）':m.name).join(' · ')}</p>
-    {room?.rounds.map(round=><article className="room-round" key={round.id}><header><h3>{round.text}</h3><span>{stateLabel[round.state]}</span></header>
+    {page?.before!=null && <button className="btn sm" disabled={history.busy} onClick={()=>void history.read('before')}>加载更早讨论</button>}
+    {page?.entries.map(entry=><article className="room-round" key={entry.round.id} data-history-seq={entry.seq}><header><h3>{entry.round.text}</h3><span>{stateLabel[entry.round.state]}</span></header>
+      <RoomRoundContent entry={entry} path={path} render={round=><>
       {round.posts.map((p,i)=><section key={i}><strong>{name(p.roleId)} · {p.kind==='summary'?'汇总':p.kind==='question'?'请示制作人':'发言'}</strong><p>{p.text||'本次没有新结论'}</p>{p.files.length>0&&<small>{p.files.join('、')}</small>}</section>)}
       {round.children.length>0&&<details><summary>子任务进度 · {round.children.filter(c=>['review','merged'].includes(c.status)).length}/{round.children.length}</summary>
         {round.children.map(c=><div className="room-child-row" key={c.taskId}>
@@ -66,16 +61,19 @@ export function RoomView(props:ComponentProps<typeof Composer>) {
           <button type="button" className="btn sm" onClick={()=>{setPref('workView','chat');openChanges(c.taskId,'');navigate({page:'task',taskId:c.taskId});}}>查看改动</button>
         </div>)}</details>}
       {round.note&&<p role="status">{round.note}</p>}
-    </article>)}
+      </>}/></article>)}
+    {page?.after!=null && <div className="history-tools"><button className="btn sm" disabled={history.busy} onClick={()=>void history.read('after')}>加载较新讨论</button><button className="btn sm" onClick={()=>void history.read('latest')}>回到最新讨论</button></div>}
     {Object.values(approvals).filter(a=>a.status==='pending'&&tasks[a.taskId]?.roomId===id).map(a=><ApprovalCard key={a.id} task={tasks[a.taskId]!} approval={a} resolvedInLog={null}/>)}
-    {error&&<p role="alert">{error} <button className="btn" onClick={()=>reload(n=>n+1)}>重试</button></p>}
-  </div><div className="room-options">{remote&&<p className="hint">发言规则和新一轮讨论请在电脑上设置。</p>}<label>发言规则 <select disabled={remote} value={mode} onChange={e=>setMode(e.target.value as RoomTurn['mode'])}>
+    {error&&<p role="alert">{error} <button className="btn" onClick={refresh}>重试</button></p>}
+  </div>{page?.current?.state==='paused' && page.current.note && <div className="history-sync" role="status"><span>{page.current.note}</span>
+    {page.after!==null && <button className="btn sm" onClick={()=>void history.read('latest')}>查看当前讨论</button>}</div>}
+    <div className="room-options">{remote&&<p className="hint">发言规则和新一轮讨论请在电脑上设置。</p>}<label>发言规则 <select disabled={remote} value={mode} onChange={e=>setMode(e.target.value as RoomTurn['mode'])}>
     <option value="lead">主理人统筹</option><option value="mention">点名发言</option><option value="review">全员依次会审</option></select></label>
     {mode==='mention'&&<label>点名 <select disabled={remote} value={target||room?.leadId||''} onChange={e=>setTarget(e.target.value)}>{room?.members.map(m=><option value={m.id} key={m.id}>@{m.name}</option>)}</select></label>}
     {mode==='lead'&&<label><input type="checkbox" disabled={remote} checked={split} onChange={e=>setSplit(e.target.checked)}/> 主理人拆单</label>}
-    {running&&<button className="btn" disabled={remote} onClick={()=>void api.request('POST',path+'/stop').then(()=>reload(n=>n+1)).catch(e=>setError(formatApiError(e)))}>停止讨论</button>}
+    {running&&<button className="btn" disabled={remote} onClick={()=>void api.request('POST',path+'/stop').then(refresh).catch(e=>setError(formatApiError(e)))}>停止讨论</button>}
   </div><Composer key={id} {...props} roomBlocked={!room||running||remote} sendRoom={async text=>{
-    const r=await api.request('POST',path,{parse:Room,body:{text,mode,split:mode==='lead'&&split,...(mode==='mention'?{targetId:target||room?.leadId}:{})}});
-    setRoom(r);reload(n=>n+1);
+    await api.request('POST',path,{query:{recent:1},parse:Room,body:{text,mode,split:mode==='lead'&&split,...(mode==='mention'?{targetId:target||room?.leadId}:{})}});
+    await history.read('latest');refresh();
   }}/></>;
 }

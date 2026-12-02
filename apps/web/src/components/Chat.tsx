@@ -8,7 +8,9 @@ import { HandoffDivider, PendingHandoff } from './handoff';
 import { FeatureKey } from '@aic/protocol';
 import { groupTurns, type PlanEntry, type ResolvedInfo, type TimelineItem, type ToolItem, type TurnItem, type TurnStep, type ViewItem } from '../state/core';
 import { platform } from '../platform';
-import { api, approve, loadDevices, useApp } from '../state/app';
+import { captureReading, readPosition, restoreReading, savePosition } from '../state/reading-position';
+import { LongEventButton } from './history-controls';
+import { api, approve, extendHistory, loadDevices, loadHistory, useApp } from '../state/app';
 import { usePref } from '../state/prefs';
 import { useStore } from '../state/store';
 import { clock, durationText, permInfo, toolVerb } from '../lib/format';
@@ -36,10 +38,16 @@ export function TaskError({ error, task, compact, stale, beforeAction }: { error
   return <ErrorNotice error={e} compact={compact} beforeAction={beforeAction} ctx={{ taskId: task.id, kind: task.agent, busy: busyStatuses.has(task.status) }} />;
 }
 
-export function Stream({ task, items, loading, onOpenPlan, active = true }: { task: Task; items: TimelineItem[]; loading: boolean; onOpenPlan: () => void; active?: boolean }) {
+export function Stream({ task, items, liveErrorSeq, loading, onOpenPlan, active = true }: { task: Task; items: TimelineItem[]; liveErrorSeq?:number; loading: boolean; onOpenPlan: () => void; active?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
-  const savedScroll = useRef(0);
+  const device = useApp(s=>s.hello?.device.id ?? '');
+  const window = useApp(s=>s.historyPages[task.id]);
+  const approvals = useApp(s=>s.approvals);
+  const position = useRef(readPosition(device,task.id));
+  const initialized = useRef(false);
+  const visibleApprovalIds = useMemo(()=>new Set(items.flatMap(item=>item.kind==='approval' ? [item.approval.id] : [])),[items]);
+  const outsideApprovals = Object.values(approvals).filter(a=>a.taskId===task.id && a.status==='pending' && !visibleApprovalIds.has(a.id));
   // 一轮回复的过程收进“用时 N 秒”，最终回答单独显示（和 Codex 等常见 Agent 软件一致）
   const events = useApp((s) => s.logs[task.id]);
   const memoryAvailable = useApp(s=>!!s.hello?.features[FeatureKey.TaskMemory]);
@@ -55,16 +63,28 @@ export function Stream({ task, items, loading, onOpenPlan, active = true }: { ta
     return ()=>{live=false;};
   },[task.id,memoryAvailable,connected,memoryRevision]);
   const view = useMemo(() => groupTurns(items, turnUsages(events ?? [])), [items, events]);
-  /** 最后一条用户消息的位置：它之后的错误才是“当前的” */
-  const lastUserIdx = useMemo(() => { for (let i = view.length - 1; i >= 0; i--) if (view[i]!.kind === 'user') return i; return -1; }, [view]);
-  // 用户在底部附近时，新内容到来自动滚到底；往上翻看时不打扰
+  const display = useMemo(() => [
+    ...view.map(item=>({kind:'item' as const,seq:item.sourceSeq ?? 0,item})),
+    ...(window?.oversized ?? []).map(row=>({kind:'long' as const,seq:row.seq,row})),
+  ].sort((a,b)=>a.seq-b.seq),[view,window?.oversized]);
   useLayoutEffect(() => {
-    const el = ref.current;
-    if (active && el && stick.current) { el.scrollTop = el.scrollHeight; savedScroll.current = el.scrollTop; }
-  }, [items]);
-  // 起始页临时隐藏原对话，返回时先恢复原位置；隐藏期间的流式更新不改变位置。
-  useLayoutEffect(() => { if (active && ref.current) ref.current.scrollTop = savedScroll.current; }, [active]);
-  useEffect(() => { stick.current = true; }, [task.id]);
+    const el=ref.current;
+    if (!active || !el || loading) return;
+    if (position.current) { stick.current=false; restoreReading(el,position.current); }
+    else if (stick.current) el.scrollTop=el.scrollHeight;
+    initialized.current=true;
+  },[active,view,window,loading]);
+  const remember=()=>{
+    const el=ref.current;
+    if (!active || !el || !initialized.current || loading) return;
+    stick.current=window?.after == null && el.scrollHeight-el.scrollTop-el.clientHeight<48;
+    position.current=stick.current ? null : captureReading(el);
+    savePosition(device,task.id,position.current);
+  };
+  const nextPage=(side:'before'|'after')=>{
+    if (ref.current) position.current=captureReading(ref.current);
+    void extendHistory(task.id,side).catch(toastErrorOf);
+  };
 
   // 用户主动跳转到某个审批时聚焦它（新审批到来不抢焦点）
   const focusReq = useStore(focusApprovalStore, (s) => s);
@@ -72,19 +92,26 @@ export function Stream({ task, items, loading, onOpenPlan, active = true }: { ta
     if (!active || !focusReq) return;
     const el = document.getElementById('ap-' + focusReq.id);
     if (el) { el.scrollIntoView({ block: 'center', behavior: 'smooth' }); el.focus({ preventScroll: true }); focusApprovalStore.set(() => null); }
-  }, [focusReq, items, active]);
+  }, [focusReq, items, approvals, active]);
 
   return (
     <div className="stream-shell">
     <div className="stream" ref={ref} tabIndex={0} aria-label="对话记录"
-      onScroll={(e) => { if (!active) return; const el = e.currentTarget; savedScroll.current = el.scrollTop; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; }}>
+      onScroll={remember}>
       <div className="stream-inner">
-        {!items.length ? (
+        {window?.before!=null && <div className="history-tools"><button type="button" className="btn sm" disabled={window.loading} onClick={()=>nextPage('before')}>加载更早对话</button>{window.splitTurn && <span>本轮较长，可继续向前读取。</span>}</div>}
+        {!items.length && !window?.oversized.length ? (
           <div className="empty stream-empty">{loading ? <p>正在载入对话…</p> : <><h3>还没有消息</h3><p>在下面的输入框里告诉 Agent 要做什么。</p></>}</div>
-        ) : view.map((it, i) => {
+        ) : display.map(row => {
+          if(row.kind==='long') return <LongEventButton key={'long-'+row.seq} row={row.row} taskId={task.id}/>;
+          const {item:it}=row;
           const seq=it.kind==='user' && memoryAvailable ? messageSeqs.get(it.id) : undefined;
-          return <Item key={it.key} it={it} task={task} onOpenPlan={onOpenPlan} live={i > lastUserIdx} sourceSeq={seq} marked={seq!==undefined && constraints.has(seq)} />;
+          return <div key={it.key} data-history-seq={it.sourceSeq}><Item it={it} task={task} onOpenPlan={onOpenPlan} live={liveErrorSeq!==undefined && it.sourceSeq===liveErrorSeq && window?.after == null} sourceSeq={seq} marked={seq!==undefined && constraints.has(seq)} /></div>;
         })}
+        {window?.after!=null && <div className="history-tools">
+          <button className="btn sm" disabled={window.loading} onClick={()=>nextPage('after')}>加载较新对话</button>
+          <button className="btn sm" disabled={window.loading} onClick={()=>{position.current=null;stick.current=true;void loadHistory(task.id,true).catch(toastErrorOf);}}>回到最新对话</button></div>}
+        {outsideApprovals.map(a=><ApprovalCard key={a.id} task={task} approval={a} resolvedInLog={null}/>)}
         <PendingHandoff task={task} />
       </div>
       <AnnotationLayer container={ref} taskId={task.id} />
@@ -319,6 +346,7 @@ export function ApprovalCard({ approval, resolvedInLog, task }: { approval: Appr
   const hello = useApp((s) => s.hello);
   const devices = useApp((s) => s.devices);
   const conn = useApp((s) => s.conn);
+  const approvalSync = useApp(s=>s.approvalSync);
   const agentName = useAgentName(task.agent);
   const now = useNow(30_000);
   const [rejecting, setRejecting] = useState(false);
@@ -336,7 +364,7 @@ export function ApprovalCard({ approval, resolvedInLog, task }: { approval: Appr
   // 拒绝是安全的方向：Agent 只给了“总是拒绝”时也用它作为拒绝按钮（1.1 按拒绝一次处理）
   const rejectOnce = approval.options.find((o) => o.kind === 'reject_once') ?? approval.options.find((o) => o.kind === 'reject_always');
   const extraOptions = approval.options.filter((o) => o !== allowOnce && o !== rejectOnce && o.kind !== 'allow_always' && o.kind !== 'reject_always');
-  const online = conn === 'online' || conn === 'replaying';
+  const online = conn === 'online' && approvalSync === 'ready';
   const otherDevice = status !== 'pending' && !!decidedBy && decidedBy !== hello?.device.id;
 
   // 旧的事件里没有设备名：需要时懒加载一次设备列表
@@ -368,6 +396,7 @@ export function ApprovalCard({ approval, resolvedInLog, task }: { approval: Appr
     }catch(e){toastErrorOf(e);}finally{setBusy(false);}
   };
 
+  if (!live && !resolvedInLog && approvalSync === 'ready' && status === 'pending') return <section className="approval resolved" role="status">已移出待处理审批：{approval.title}</section>;
   if (status !== 'pending') {
     const who = !decidedBy ? null : decidedBy === hello?.device.id ? '这台设备' : decidedByName ?? devices?.find((d) => d.id === decidedBy)?.name ?? '另一台设备';
     const text = status === 'allowed' ? '已允许' : status === 'rejected' ? '已拒绝' : '已过期，任务已暂停';

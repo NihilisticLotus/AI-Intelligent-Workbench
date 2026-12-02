@@ -185,10 +185,10 @@ try {
   // 在主线发送已发起、尚未确认的窗口点采纳，草稿和侧聊回答都应保留。
   let pausedRequest='';
   onRequestPaused=event=>{
-    if(event.request.method==='POST')pausedRequest=event.requestId;
+    if(event.request.method==='POST' && new URL(event.request.url).pathname === '/api/v1/tasks/'+id+'/room')pausedRequest=event.requestId;
     else void send('Fetch.continueRequest',{requestId:event.requestId});
   };
-  await send('Fetch.enable',{patterns:[{urlPattern:'*/api/v1/tasks/'+id+'/room',requestStage:'Request'}]});
+  await send('Fetch.enable',{patterns:[{urlPattern:'*/api/v1/tasks/'+id+'/room*',requestStage:'Request'}]});
   try {
     await submitRound('发送中核对草稿');
     await until(()=>pausedRequest,'主线发送暂缓确认');

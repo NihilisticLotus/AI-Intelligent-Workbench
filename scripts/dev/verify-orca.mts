@@ -73,6 +73,7 @@ try {
   let seq = 0;
   const pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
   const errors: string[] = [];
+  const commentRequests=new Set<string>(), commentResponses:number[]=[];
   ws.onmessage = (event) => {
     const msg = JSON.parse(String(event.data));
     const p = pending.get(msg.id);
@@ -81,6 +82,9 @@ try {
       if (msg.error) p.reject(Error(msg.error.message));
       else p.resolve(msg.result);
     }
+    if(msg.method==='Network.requestWillBeSent' && msg.params.request.method==='POST' && new URL(msg.params.request.url).pathname.endsWith('/diff-comments'))
+      commentRequests.add(msg.params.requestId);
+    if(msg.method==='Network.responseReceived' && commentRequests.has(msg.params.requestId)) commentResponses.push(msg.params.response.status);
     if (msg.method === 'Runtime.exceptionThrown') errors.push(msg.params.exceptionDetails.exception?.description ?? msg.params.exceptionDetails.text);
   };
   const send = (method: string, params: object = {}) =>
@@ -193,16 +197,25 @@ try {
   await check("document.querySelector('#diff-comment-input')?.value.includes('起跳初速度偏低')");
   // 不主动发刷新事件，模拟用户仍看着旧差异时，副本已被另一个编辑器改写。
   writeFileSync(path.join(childWorktree, 'jump.txt'), 'gravity = 9.8\njumpSpeed = 13\n');
+  await send('Network.enable');
   await press('保存意见');
   await check("document.querySelector('.changes-panel [role=alert]')?.innerText.includes('差异已经变化')");
   await check("document.querySelector('#diff-comment-input')?.value.includes('起跳初速度偏低')");
   await shot('review-anchor-conflict');
   await press('重新读取改动和意见');
-  await check("document.querySelector('.diff-table')?.innerText.includes('jumpSpeed = 13')");
-  await click("document.querySelector('tr.diff-add .diff-add-btn')");
-
+  const reselectedRow="Array.from(document.querySelectorAll('.diff-table tr.diff-add')).find(row=>row.querySelector('code')?.textContent.trim()==='+jumpSpeed = 13')";
+  const composer="document.querySelector('.diff-comment-composer')";
+  await check("("+reselectedRow+") && "+composer+"?.innerText.includes('原差异已变化')");
+  assert.deepEqual(commentResponses,[409]);
+  assert.equal(await evaluate(composer+".querySelector('.primary')?.disabled"),true,'已失效行不能保存旧意见');
+  await click(element('#diff-comment-input'));
+  for(const type of ['keyDown','keyUp']) await send('Input.dispatchKeyEvent',{type,key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+  assert.equal(await evaluate(element('#diff-comment-input')+".value"),'起跳初速度偏低，改成 15 再测手感');
+  await click("("+reselectedRow+").querySelector('.diff-add-btn')");
+  await check("("+reselectedRow+")?.classList.contains('review-selected-row') && ("+reselectedRow+").nextElementSibling?.contains("+composer+") && !"+composer+".querySelector('.primary').disabled");
   await press('保存意见');
   await check("document.querySelector('.diff-comment-card')?.innerText.includes('起跳初速度偏低，改成 15 再测手感')");
+  assert.deepEqual(commentResponses,[409,201],'旧位置由 Gateway 拦截一次，新位置保存一次');
   await shot('diff-comment-inline');
 
   // 4. 一键「交回「数值设计」修订」，并在子任务审批后完成修订回合

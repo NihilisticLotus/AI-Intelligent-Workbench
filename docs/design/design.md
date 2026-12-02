@@ -1,6 +1,7 @@
 # AI Console 设计文档
 
-> 版本 0.4.82 · 2026-12-02 · 状态：设计中
+> 版本 0.4.83 · 2026-12-03 · 状态：设计中
+> v0.4.83 补充 §8 的副本回收凭据、历史分页与审批重连。见[B 批次验收](../acceptance/workbench-b.md)。
 > v0.4.82 在 §8 增补区间批注、任务文件已阅与按需摘录对照。见[审阅增强验收](../acceptance/review-ranges.md)。
 > v0.4.81 补充单文件差异、配表公开范围与历史批注引用约束。见[独立复审](../acceptance/review-turn-audit.md)。
 > v0.4.80 在 §8 记录最近完成轮摘要及配表只读接口。交付范围见[审阅验收](../acceptance/review-turn-tables.md)。
@@ -752,6 +753,10 @@ interface MemoryProvider {            // 第 12 节插件的一种
 
 工作副本的行级意见绑定任务、相对文件、差异侧、行号及 `patchHash`。创建时复核客户端看到的补丁，旧页面可以重新选行。Gateway 在同一 SQLite 事务中校验草稿版本、登记送达并持久化用户消息；提交成功才启动原岗位。代码引文经过脱敏并使用 `external_data` 围栏。待办摘要按审批、最新暂停轮次的岗位请示聚合，用同一份脱敏投影驱动网页与离桌提醒。见[全仓复审](../acceptance/workbench-review-2026-12-01.md)。
 
+**项目切换与工作副本回收。** 客户端按设备和项目记住上次打开的任务 ID，切换时以当前任务清单复核归属。Gateway 从项目副本登记生成清单。预览核对 Git 交付版本与原始文件字节，或复制副本的交付清单，并检查同一副本上的任务、会话和审批。执行须带本设备的预览凭据，Gateway 在锁内重查。交付后新增或改写的文件、无法证明归属的旧副本都会保留。局域网发起回收须经电脑逐项确认。自动到期回收复用同一核验。任务历史在回收后可继续阅读。
+
+**长会话读取。** `/tasks/:id/history` 在 `/api/v1` 下按任务、序号与固定水位分页。每页最多 96 条、128 KiB，优先保留完整回合。单条超大事件按需取每段至多 24 KiB 的原始字节。讨论室按轮分页，每页最多 8 轮、96 KiB，长轮可展开。浏览器只保存阅读坐标，重连补收设备水位后的消息并核对当前审批。关闭 Gateway 时先停止受理新命令，取消已启动的回合并等候在途交接收尾，再释放存储。浏览器单独断开时，后台任务继续执行。上述协议沿用 SQLite v36，无新增 npm 依赖。依据见[12 月开发笔记](../devlog/2026-12.md)与[B 批次验收](../acceptance/workbench-b.md)。
+
 ### 8.1 任务状态
 
 ```
@@ -793,9 +798,9 @@ interface MemoryProvider {            // 第 12 节插件的一种
   1. 工作副本中有未提交改动时，先自动提交（提交信息由 Agent 生成，可编辑）。
   2. 检查主目录：有未提交改动时提示用户先处理，不会覆盖。
   3. 合并方式可选"保留提交记录"或"压缩成一个提交"，默认压缩。
-  4. 有冲突时显示冲突文件，提供 [让 Agent 解决冲突] 和 [我自己处理（在 IDE 中打开）]。
+  4. 有冲突时点文件名查看副本差异，可选「让 Agent 解决冲突」。电脑端另有「在资源管理器中打开」。
 - [丢弃]：删除 worktree 和分支前二次确认。
-- 已合并或已丢弃的工作副本在 7 天后自动清理，可在设置里调整。
+- 默认保留 7 天，可在设置里调整。到期后仅回收仍能核实交付及占用状态的副本，未交付的改动、登记项目根以及无法确定归属的副本会保留。主动丢弃任务使用单独的删除确认。
 
 ### 8.4 非 git 项目
 
@@ -1301,7 +1306,9 @@ audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, device_id TEXT, action TEXT, de
 | 项目 | `GET/POST /projects` · `PATCH/DELETE /projects/:id` · `GET /fs/browse?path=`（远程文件夹浏览） |
 | 任务 | `GET/POST /tasks` · `GET /tasks/:id` · `POST /tasks/:id/cancel` · `/pause` · `/resume` · `/merge` · `/discard` · `/rollback` |
 | 改动 | `GET /tasks/:id/diff` · `GET /tasks/:id/files/*path` |
-| 事件 | `GET /tasks/:id/events?after=<seq>&limit=` |
+| 事件与阅读位置 | `GET /tasks/:id/events?after=<seq>&limit=`；`GET /tasks/:id/history`、`/history/:seq/part` 与 `/history/latest-user`（后两项同属 `/tasks/:id`） |
+| 会审历史 | `GET /tasks/:id/room/history` · `GET /tasks/:id/room/history/:round/section` |
+| 副本回收 | `GET /projects/:id/workspace-reclaims` · `GET/POST /tasks/:id/workspace/reclaim`（预览与确认） |
 | 权限 | `GET/PUT /projects/:id/rules` · `GET /approvals?status=pending` |
 | 上下文 | `GET/PATCH /tasks/:id/memory` · `POST /tasks/:id/handoff/preview`（生成交接包，不发送） · `GET /handoffs/:id` |
 | 项目记忆 | `GET/POST /projects/:id/memory` · `PATCH/DELETE /memory/:id` · `POST /tasks/:id/memory/propose` |
@@ -1487,7 +1494,7 @@ audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, device_id TEXT, action TEXT, de
 
 ### 16.6 远程操作的额外保护
 
-- 局域网设备开启全自动或工作区内自动权限、修改项目权限规则（含“总是允许”）、删除项目、吊销设备、合并或应用改动、回滚或丢弃工作副本时，电脑上需要二次确认。恢复单文件或交接检查点、删除带工作副本的任务也沿用该确认。两分钟内没有允许、用户拒绝或没有已连接的本机页面时，请求不会执行。
+- 局域网设备开启全自动或工作区内自动权限、修改项目权限规则（含“总是允许”）、删除项目、吊销设备、合并或应用改动、回滚、丢弃或回收工作副本时，电脑上需要二次确认。恢复单文件或交接检查点、删除带工作副本的任务也沿用该确认。两分钟内没有允许、用户拒绝或没有已连接的本机页面时，请求不会执行。
 - 普通审批、发消息、停止和查看可从局域网设备直接操作。从局域网设备不能填写、修改或清除 Key，也不能把已有 Key 改送到其他授权地址。第三方登录和在电脑桌面打开资源管理器只允许本机操作。
 - **公共出站防内网探测门禁（`packages/gateway/src/security/egress.ts`）**：统一提供 `normalizeIp`（剥离方括号、`%zone` 区域标识，并将 `::ffff:127.0.0.1`、`::ffff:7f00:1`、`::ffff:169.254.169.254` 等 IPv4 映射 IPv6 解包为规范 IPv4 后查 `BlockList`）、`isPublicAddress`（默认严格公网模式，拦截 `0.0.0.0/8`、私网 CIDR、`100.64.0.0/10`、`127.0.0.0/8`、`169.254.0.0/16`、`198.18.0.0/15`、组播/保留网段及 `::`/`::1`/`fc00::/7`/`fe80::/10`/`2001:db8::/32`/`2002::/16` 等非公网地址）、`assertEgressUrl`（仅允许 `http:`/`https:`、拒绝带用户名密码的 URL、在传入 `blockedLocalPorts` 时即使允许 `localhost` 也绝不允许回打 Gateway 自身监听端口）及 `createPinnedLookup`（强制 `{ all: true }` 核对全部 A/AAAA 解析记录，任一非法即整次拒连并复用已校验地址防 DNS 重绑定）。`independent/metadata-http.ts`、`model-http.ts`、`discovery.ts`、`model-driver.ts` 与 `handoff/summary.ts` 已复用并绑定 Gateway 运行时监听端口，同时完整保留用户自配独立服务的 `allowFakeIpProxy` 与显式本地地址例外。
 - **安全自检只读摘要接口（`GET /api/v1/security/status`）**：经 `/api/v1` 设备鉴权与 Host/Origin 校验后返回 `SecurityStatus`（仅包含消息来源防伪围栏、子进程环境白名单、出站防内网门禁及 `blockedLocalPortsCount`/`allowFakeIpProxy`、Windows DPAPI 加密模式与 `SELECT COUNT(*) FROM secrets` 条目数、局域网开启状态/连接来源/本机写保护以及 Markdown 安全开关），严禁返回任何本机路径、用户名、明文 IP、端口号、服务地址或密钥内容/结尾提示。

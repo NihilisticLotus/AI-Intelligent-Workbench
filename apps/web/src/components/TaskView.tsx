@@ -6,6 +6,7 @@ import { loadHistory, useApp } from '../state/app';
 import { setPref, usePref } from '../state/prefs';
 import { taskStatusLabel } from '../lib/format';
 import type { EventEnvelope } from '@aic/protocol';
+import { HistorySyncNotice } from './history-controls';
 import { Stream } from './Chat';
 import { FeatureKey } from '@aic/protocol';
 import { TaskLessonsPanel } from './task-lessons';
@@ -24,6 +25,10 @@ const EMPTY: EventEnvelope[] = [];
 export function TaskView({ taskId, active = true }: { taskId: string; active?: boolean }) {
   const task = useApp((s) => s.tasks[taskId]);
   const log = useApp((s) => s.logs[taskId] ?? EMPTY);
+  const window = useApp(s=>s.historyPages[taskId]);
+  const visibleLog = useMemo(()=>!window ? log : log.filter(e=>
+    (e.seq >= window.firstSeq && (window.after === null || e.seq <= window.lastSeq))
+    || (window.after === null && e.seq > window.snapshotSeq)),[window,log]);
   const history = useApp((s) => s.history[taskId]);
   const sideChat=useApp(s=>s.hello?.features[FeatureKey.SideChat]);
   const learning=useApp(s=>s.hello?.features[FeatureKey.RoleLearning]);
@@ -32,10 +37,11 @@ export function TaskView({ taskId, active = true }: { taskId: string; active?: b
 
   useEffect(() => { if (task) loadHistory(taskId).catch(toastErrorOf); }, [taskId, !!task]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const items = useMemo(() => buildTimeline(log), [log]);
-  const plan = useMemo(() => latestPlan(log), [log]);
-  const config = useMemo<SessionCfg>(() => (task ? sessionConfig(task, log) : { model: null, effort: null }), [task, log]);
-  const blocking = useMemo(() => (task ? blockingError(task, log)?.data.error ?? null : null), [task, log]);
+  const items = useMemo(() => buildTimeline(visibleLog), [visibleLog]);
+  const currentLog=useMemo(()=>log.filter(e=>e.seq>=(window?.latestStart??0)),[log,window?.latestStart]);
+  const plan = useMemo(() => latestPlan(currentLog), [currentLog]);
+  const config = useMemo<SessionCfg>(() => (task ? sessionConfig(task, currentLog) : { model: null, effort: null }), [task, currentLog]);
+  const blocking = useMemo(() => (task ? blockingError(task, currentLog) : null), [task, currentLog]);
   const pending = useMemo(() => Object.values(approvals).filter((a) => a.taskId === taskId && a.status === 'pending').sort((a, b) => a.createdAt - b.createdAt), [approvals, taskId]);
 
   if (!task) {
@@ -69,12 +75,13 @@ export function TaskView({ taskId, active = true }: { taskId: string; active?: b
         ) : null}
         <div className="main-body">
           <section className="content" aria-label="对话">
-            {history === 'error' ? <div style={{ padding: '0 var(--sp-5)' }}><ErrorNotice error={{ code: 'client.history', message: '对话记录没有载入完整', hint: '刷新页面再试一次。', actions: [{ label: '刷新页面', action: 'reload' }] }} /></div> : null}
-            {task.roomId===task.id ? <RoomView key={task.id} task={task} pending={pending} config={config} blocking={blocking}/> : <>
-            <Stream task={task} items={items} loading={history !== 'done'} active={active} onOpenPlan={() => openDetail('plan')} />
+            <HistorySyncNotice/>
+            {history === 'error' ? <div style={{ padding: '0 var(--sp-5)' }}><ErrorNotice error={{ code: 'client.history', message: '对话记录读取失败', hint: '刷新页面再试一次。', actions: [{ label: '刷新页面', action: 'reload' }] }} /></div> : null}
+            {task.roomId===task.id ? <RoomView key={task.id} task={task} pending={pending} config={config} blocking={blocking?.data.error??null}/> : <>
+            <Stream key={task.id} task={task} items={items} liveErrorSeq={blocking?.seq} loading={history !== 'done'} active={active} onOpenPlan={() => openDetail('plan')} />
             {task.agent === 'independent' ? <IndependentTaskPanel task={task} /> : null}
             {learning&&<TaskLessonsPanel key={'lessons-'+task.id} task={task} version={log.findLast(e=>e.type==='task.updated'||e.type==='handoff.progress')?.seq??0}/>}
-            <Composer key={task.id} task={task} pending={pending} config={config} blocking={blocking} />
+            <Composer key={task.id} task={task} pending={pending} config={config} blocking={blocking?.data.error??null} />
             </>}
           </section>
         </div>

@@ -95,8 +95,9 @@ function BoardCard({ task, roleName, now, selected, moving, onMove, onSelect, on
   onSelect: () => void; onInspectDiff: () => void; onDrag: () => void; onDragEnd: () => void; canDrop: boolean; onDrop: () => void;
   onPointerDrop: (targetId: string) => void;
 }) {
-  const approvals = useApp(s => s.approvals), projects = useApp(s => s.projects), conn = useApp(s => s.conn);
+  const approvals = useApp(s => s.approvals), projects = useApp(s => s.projects), approvalReady = useApp(s=>s.conn==='online' && s.approvalSync==='ready');
   const log = useApp(s => s.logs[task.id]), history = useApp(s => s.history[task.id]);
+  const latestStart=useApp(s=>s.historyPages[task.id]?.latestStart??0);
   const [busy, setBusy] = useState(false), failed = ['failed', 'interrupted', 'paused'].includes(task.status);
   const [independentError, setIndependentError] = useState<ApiError | null>(null);
   const independentRevision = useApp(s => lastSeq(s.logs[task.id], 'independent.task_changed'));
@@ -109,7 +110,7 @@ function BoardCard({ task, roleName, now, selected, moving, onMove, onSelect, on
     let live = true; void api.independentTask(task.id).then(state => { if (live) setIndependentError(boardIndependentError(state)); }).catch(e => { if (live) setIndependentError(asApiError(e)); });
     return () => { live = false; };
   }, [task.id, task.agent, task.status, failed, independentRevision]);
-  const error = (failed && log ? blockingError(task, log)?.data.error : null) ?? independentError;
+  const error = (failed && log ? blockingError(task, log.filter(e=>e.seq>=latestStart))?.data.error : null) ?? independentError;
   const queue = task.status === 'queued' ? task.queue : undefined;
   async function allowOnce() {
     if (!approval || !allow || busy) return;
@@ -127,7 +128,7 @@ function BoardCard({ task, roleName, now, selected, moving, onMove, onSelect, on
     <p className="board-card-meta"><AgentBadge kind={task.agent} /> {projects.find(p => p.id === task.projectId)?.name ?? '项目已移除'} · {agentFallback[task.agent].name}{roleName ? ` · 岗位：${roleName}` : ''}{task.roomId ? (task.roomId === task.id ? ' · 讨论室' : ' · 讨论室子任务') : ''}</p>
     {task.status === 'queued' ? <><p>{queue ? `第 ${queue.position} 位，${queue.scope === 'project' ? '等同项目任务结束' : `等 ${agentFallback[task.agent].name} 空位`}` : '正在准备排队信息…'}</p>{queue ? <div className="board-card-actions"><button type="button" className="btn ghost sm" aria-label={`上移 ${task.title}`} disabled={moving || queue.position === 1} onClick={() => onMove(queue.position - 1)}>↑ 上移</button><button type="button" className="btn ghost sm" aria-label={`下移 ${task.title}`} disabled={moving || queue.position === queue.total} onClick={() => onMove(queue.position + 1)}>↓ 下移</button></div> : null}</> : null}
     {task.status === 'running' ? <p><span className="board-elapsed">{task.activity ? `已用 ${Math.max(0, Math.floor((now - task.activity.startedAt) / 1000))} 秒` : '用时未报告'}</span><br />{task.activity?.action ?? '正在运行'}</p> : null}
-    {task.status === 'waiting' ? approval ? <><p className="board-approval-title">{approval.title}</p><div className="board-card-actions"><button type="button" className="btn attn sm" disabled={busy || !allow || !['online', 'replaying'].includes(conn)} onClick={() => void allowOnce()}>允许</button><button type="button" className="btn ghost sm" onClick={() => inspectApproval(task, approval)}>查看{pending.length > 1 ? `（${pending.length} 项）` : ''}</button></div></> : <p>正在同步审批…</p> : null}
+    {task.status === 'waiting' ? approval ? <><p className="board-approval-title">{approval.title}</p><div className="board-card-actions"><button type="button" className="btn attn sm" disabled={busy || !allow || !approvalReady} onClick={() => void allowOnce()}>允许</button><button type="button" className="btn ghost sm" onClick={() => inspectApproval(task, approval)}>查看{pending.length > 1 ? `（${pending.length} 项）` : ''}</button></div></> : <p>正在同步审批…</p> : null}
     {task.status === 'review' ? <><p title={actual.error ?? '工作副本的实际改动'}>{actual.error ? '改动读取失败，请打开改动面板重试' : <><b className="stat-add">+{actual.changes?.added ?? '—'}</b> <b className="stat-del">−{actual.changes?.removed ?? '—'}</b><span className="board-card-meta"> · {actual.changes ? `${actual.changes.files.length} 个文件` : '正在读取改动'}</span></>}</p>{task.workspace?.state === 'ready' && task.roomId !== task.id ? <div className="board-card-actions"><button type="button" className="btn sm" onClick={onInspectDiff}>查看改动</button><button type="button" className="btn ghost sm" onClick={() => openChat(task)}>打开对话</button></div> : null}</> : null}
     {failed ? <>{error ? <TaskError task={task} error={error} compact beforeAction={() => openChat(task)} /> : <p>{history === 'error' ? '错误详情读取失败' : task.workspace?.error ?? (task.status === 'paused' ? '任务已暂停' : '本轮未完成')}</p>}<button type="button" className="btn sm" onClick={() => openChat(task)}>恢复对话</button></> : null}
     {boardColumn(task, now) === 'done' ? <p className="board-done-label">{task.workspace?.operation?.state === 'rolled_back' ? '已回滚' : taskStatusLabel(task)[0]}</p> : null}

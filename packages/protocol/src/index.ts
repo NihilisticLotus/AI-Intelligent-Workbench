@@ -500,6 +500,39 @@ export const EventEnvelope = z.discriminatedUnion('type', [
 ]);
 export type EventEnvelope = z.infer<typeof EventEnvelope>;
 export type EventType = EventEnvelope['type'];
+// 首屏和前后历史共用限额。超大的单条事件只给元信息，制作人展开时分段取回。
+export const HISTORY_PAGE_EVENTS = 96;
+export const HISTORY_PAGE_BYTES = 128 * 1024;
+export const HISTORY_PART_BYTES = 24 * 1024;
+const historySeq = z.number().int().positive();
+export const TaskHistoryQuery = z.object({
+  before: z.coerce.number().int().positive().optional(),
+  after: z.coerce.number().int().nonnegative().optional(),
+  anchor: z.coerce.number().int().positive().optional(),
+  through: z.coerce.number().int().nonnegative().optional(),
+}).strict().refine(q => [q.before, q.after, q.anchor].filter(value => value !== undefined).length <= 1,
+  '请一次只指定一个历史位置');
+export type TaskHistoryQuery = z.infer<typeof TaskHistoryQuery>;
+export const HistoryOversizedEvent = z.object({
+  seq: historySeq, ts: Ts, taskId: Id, sessionId: Id.nullable(),
+  type: z.enum(EventEnvelope.options.map(event => event.shape.type.value)),
+  payloadBytes: z.number().int().positive(),
+});
+export type HistoryOversizedEvent = z.infer<typeof HistoryOversizedEvent>;
+export const TaskHistoryPage = z.object({
+  // 较旧的网页仍可翻过它不认识的事件，前后游标来自服务端原始序号。
+  items: z.array(EventEnvelope.nullable().catch(null)).max(HISTORY_PAGE_EVENTS).transform(rows => rows.filter(row => row !== null)),
+  oversized: z.array(HistoryOversizedEvent.nullable().catch(null)).max(HISTORY_PAGE_EVENTS).transform(rows => rows.filter(row => row !== null)),
+  before: historySeq.nullable(), after: historySeq.nullable(),
+  snapshotSeq: z.number().int().nonnegative(), splitTurn: z.boolean(),
+});
+export type TaskHistoryPage = z.infer<typeof TaskHistoryPage>;
+export const TaskHistoryPartQuery = z.object({offset: z.coerce.number().int().nonnegative().default(0)}).strict();
+export const TaskHistoryPart = z.object({
+  seq: historySeq, offset: z.number().int().nonnegative(), nextOffset: z.number().int().positive().nullable(),
+  base64: z.string().min(1).max(HISTORY_PART_BYTES / 3 * 4),
+});
+export type TaskHistoryPart = z.infer<typeof TaskHistoryPart>;
 export type EventOf<T extends EventType> = Extract<EventEnvelope, { type: T }>;
 /** 写入事件库前的形态（seq 由服务端分配） */
 export type NewEvent = { [K in EventType]: Omit<EventOf<K>, 'seq' | 'ts'> & { ts?: number } }[EventType];

@@ -114,9 +114,11 @@ describe('局域网操作保护与审计', () => {
       expect(approve).not.toHaveBeenCalled();
       expect((await remote.call({ op: 'approve', data: { approvalId: approval.id, optionId: 'allow' } })).ok).toBe(true);
       expect(approve).toHaveBeenCalledTimes(1);
-      await remote.waitEvent(isCommandApproval(taskId));
+      const command = await remote.waitEvent(isCommandApproval(taskId));
       expect((await remote.call({ op: 'cancel', data: { taskId } })).ok).toBe(true);
-      await vi.waitFor(async () => expect((await request('GET', `/tasks/${taskId}`)).json.status).not.toBe('waiting'));
+      // 停止回执只代表已收到。副本快照收尾后，这个任务才向手机推送暂停终态。
+      await remote.waitEvent(ev => ev.taskId === taskId && ev.seq > command.seq && ev.type === 'task.updated' && ev.data.task.status === 'paused', 15000);
+      expect((await request('GET', `/tasks/${taskId}`)).json.status).toBe('paused');
       await remote.call({ op: 'subscribe', data: { lastSeq: 0 } });
       expect(remote.events().filter((ev) => ev.type.startsWith('access.confirm_'))).toHaveLength(0);
     } finally { await Promise.all([local.close(), remote.close()]); }

@@ -243,3 +243,4 @@
 | [ISSUE-0238](ISSUE-0238-automation-readonly-reminder.md) | 任务内的一次性只读回查可被改造成写动作 | fixed | bug | 2026-12-03 | 2026-12-03 |
 | [ISSUE-0242](ISSUE-0242-automation-digest-catchup-day.md) | 跨午夜补跑的每日复盘选中了次日任务 | fixed | bug | 2026-12-03 | 2026-12-03 |
 | [ISSUE-0243](ISSUE-0243-automation-schema-fixtures.md) | 历史迁移样本保留了新建的自动化表 | fixed | 验收未通过 | 2026-12-03 | 2026-12-03 |
+| [ISSUE-0245](ISSUE-0245-offline-approval-fixture-timing.md) | 额度与手机停止夹具以短轮询误判任务状态 | fixed | 验收未通过 | 2026-12-03 | 2026-12-03 |

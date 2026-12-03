@@ -159,3 +159,4 @@
 - [ISSUE-0238 任务内的一次性只读回查可被改造成写动作](issues/ISSUE-0238-automation-readonly-reminder.md)
 - [ISSUE-0242 跨午夜补跑的每日复盘选中了次日任务](issues/ISSUE-0242-automation-digest-catchup-day.md)
 - [ISSUE-0243 历史迁移样本保留了新建的自动化表](issues/ISSUE-0243-automation-schema-fixtures.md)
+- [ISSUE-0245 额度与手机停止夹具以短轮询误判任务状态](issues/ISSUE-0245-offline-approval-fixture-timing.md)

@@ -38,6 +38,30 @@ function insertTurnUsage(
   );
 }
 
+function holdFirstPrompt(fixture: TestGw) {
+  const base = createFakeAdapter({ speed: 0 });
+  const firstStarted = testGate();
+  const finishFirst = testGate();
+  let delivered = 0;
+  fixture.gw.services.agents.register({
+    ...base,
+    async spawn(options) {
+      const conn = await base.spawn(options);
+      const prompt = conn.prompt.bind(conn);
+      conn.prompt = async (...args) => {
+        delivered++;
+        if (delivered === 1) {
+          firstStarted.open();
+          await finishFirst.wait;
+        }
+        return prompt(...args);
+      };
+      return conn;
+    },
+  });
+  return { firstStarted, finishFirst, deliveredCount: () => delivered };
+}
+
 describe('2.2 监控告警、调用账本与花费上限阀门', () => {
   it('夏令时切换日与月按各自的本地午夜结算', () => {
     const previous = process.env.TZ;
@@ -308,7 +332,8 @@ describe('2.2 监控告警、调用账本与花费上限阀门', () => {
     gw.gw.services.db.run('DELETE FROM workspace_preparations WHERE task_id = ?', baseTaskId);
 
     // 3. 验证“正在运行中的回合不会被中途打断”：
-    const slowGw = await startGw({ fakeSpeed: 0.25 });
+    const slowGw = await startGw({ fakeSpeed: 0 });
+    const { firstStarted, finishFirst } = holdFirstPrompt(slowGw);
     try {
       const slowToken = await slowGw.pair('运行中保护');
       const slowProj = await makeProject(slowGw, slowToken, '运行中保护');
@@ -324,9 +349,8 @@ describe('2.2 监控告警、调用账本与花费上限阀门', () => {
       });
       expect(runTaskRes.status).toBe(201);
       const runTaskId = runTaskRes.json.id as string;
-      await expect.poll(() => slowGw.gw.services.db.get(
-        "SELECT 1 FROM events WHERE task_id = ? AND type = 'thought.delta' LIMIT 1", runTaskId,
-      )).toBeDefined();
+      await firstStarted.wait;
+      expect((await slowGw.api('GET', `/tasks/${runTaskId}`, { token: slowToken })).json.status).toBe('running');
 
       // 在回合进行中立刻设置 block_all 的 10 Token 上限，并写入已有 100 Token 消耗
       insertTurnUsage(slowGw, {
@@ -365,16 +389,11 @@ describe('2.2 监控告警、调用账本与花费上限阀门', () => {
       expect(blockedManual.status).toBe(429);
 
       // 但已经在跑的 runTaskId 会正常跑完进入 review，而不是 failed/interrupted
-      const deadline = Date.now() + 8000;
-      let finalStatus = 'running';
-      while (Date.now() < deadline) {
-        const st = await slowGw.api('GET', `/tasks/${runTaskId}`, { token: slowToken });
-        finalStatus = st.json.status as string;
-        if (finalStatus !== 'running' && finalStatus !== 'queued') break;
-        await new Promise((r) => setTimeout(r, 60));
-      }
-      expect(finalStatus).toBe('review');
+      finishFirst.open();
+      await slowGw.gw.services.tasks.idle();
+      expect((await slowGw.api('GET', `/tasks/${runTaskId}`, { token: slowToken })).json.status).toBe('review');
     } finally {
+      finishFirst.open();
       await slowGw.stop();
     }
 
@@ -400,26 +419,7 @@ describe('2.2 监控告警、调用账本与花费上限阀门', () => {
     gw = fixture;
     const token = await fixture.pair();
     const project = await makeProject(fixture, token);
-    const base = createFakeAdapter({ speed: 0 });
-    const firstStarted = testGate();
-    const finishFirst = testGate();
-    let delivered = 0;
-    fixture.gw.services.agents.register({
-      ...base,
-      async spawn(options) {
-        const conn = await base.spawn(options);
-        const prompt = conn.prompt.bind(conn);
-        conn.prompt = async (...args) => {
-          delivered++;
-          if (delivered === 1) {
-            firstStarted.open();
-            await finishFirst.wait;
-          }
-          return prompt(...args);
-        };
-        return conn;
-      },
-    });
+    const { firstStarted, finishFirst, deliveredCount } = holdFirstPrompt(fixture);
     const task = (source: string) => fixture.api('POST', '/tasks', { token, body: {
       projectId: project.id, agent: 'fake', permission: 'readonly', prompt: '离线排队夹具', source,
     } });
@@ -438,7 +438,7 @@ describe('2.2 监控告警、调用账本与花费上限阀门', () => {
       expect(cap.status).toBe(200);
       finishFirst.open();
       await fixture.gw.services.tasks.idle();
-      expect(delivered).toBe(1);
+      expect(deliveredCount()).toBe(1);
       expect((await fixture.api('GET', `/tasks/${first.json.id}`, { token })).json.status).toBe('review');
       expect((await fixture.api('GET', `/tasks/${second.json.id}`, { token })).json.status).toBe('paused');
     } finally { finishFirst.open(); }

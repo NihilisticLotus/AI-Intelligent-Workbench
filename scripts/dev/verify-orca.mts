@@ -1,3 +1,4 @@
+import { closeTestBrowser } from './edge-test-exit.mts';
 // Orca 第一批合入能力离线浏览器实操验收脚本（临时 Git 仓库 + 临时 Gateway + 隔离 Edge 配置，零付费调用）。
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
@@ -557,6 +558,5 @@ try {
   console.log('ORCA_BROWSER_OK', JSON.stringify({ assetsDir, approvedCount, projectId: project.id, leadRole: leadRole.id, numRole: numRole.id }));
 } finally {
   socket?.close();
-  edge.kill();
-  await t.stop();
+  try { await closeTestBrowser(edge, profile); } finally { await t.stop(); }
 }

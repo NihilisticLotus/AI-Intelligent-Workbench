@@ -1,3 +1,4 @@
+import { closeTestBrowser } from './edge-test-exit.mts';
 // 离线浏览器验收。每次使用临时项目、Gateway 和浏览器配置；仅连接回环地址。
 import assert from 'node:assert/strict';
 import {spawn,execFileSync} from 'node:child_process';
@@ -238,9 +239,7 @@ try {
   assert.equal(s.db.get<{file:string}>("SELECT json_extract(entry,'$.file') AS file FROM side_threads WHERE task_id=?",task.id)?.file,'jump.txt');
   await shot('side-reference');await press('关闭');await s.tasks.cancel(task.id);
   assert.deepEqual(errors,[]);console.log('浏览器验收通过。讨论室事件数 '+before+'，截图目录 '+root);
-  await send('Browser.close');
 } finally {
   socket?.close();
-  if(edge.exitCode===null)edge.kill();
-  await t.stop();
+  try { await closeTestBrowser(edge, profile); } finally { await t.stop(); }
 }

@@ -1,3 +1,4 @@
+import { closeTestBrowser } from './edge-test-exit.mts';
 // B 批次的真实 Edge 验收；Git 项目、浏览器身份和演示运行数据均在本次临时目录。
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -172,5 +173,6 @@ try {
   assert.deepEqual(errors,[]);
   console.log('WORKBENCH_B_OK',JSON.stringify({root,historyEvents:events.length}));
 } finally {
-  close(); edge.kill(); await t.stop();
+  close();
+  try { await closeTestBrowser(edge, profile); } finally { await t.stop(); }
 }

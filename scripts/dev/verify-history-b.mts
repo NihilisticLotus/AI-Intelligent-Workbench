@@ -1,3 +1,4 @@
+import { closeTestBrowser } from './edge-test-exit.mts';
 // 长记录在真实 Edge 的首屏、滚动归位、离线审批与长会审验收。
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
@@ -132,4 +133,7 @@ try{
   assert(pc.requests.some(url=>url.endsWith('/'+retry.id+'/history/latest-user')));
   assert.deepEqual(errors,[]);
   console.log('HISTORY_B_OK',JSON.stringify({root,initialEvents:96,seededEvents:360,initialRoom:8,loadedRoom:16,preservedOffset:saved.offset}));
-}finally{close();edge.kill();await gw.stop();}
+} finally {
+  close();
+  try { await closeTestBrowser(edge, profile); } finally { await gw.stop(); }
+}

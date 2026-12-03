@@ -439,12 +439,17 @@ export async function buildAttentionSummary(s: Services) {
       AND COALESCE(json_extract(op.record_json,'$.state'),'') NOT IN ('applied','merged','rolled_back','discarded')
     ORDER BY t.updated_at DESC, rr.rowid DESC
   `);
-  const items = [...approvals, ...questions];
+  const automationApprovals = s.automations.pendingAttention().map(run => ({
+    id: 'automation:' + run.id, kind: 'automation' as const, taskId: null, roomId: null, approvalId: null,
+    roleName: null, projectId: run.projectId, ruleId: run.ruleId, runId: run.id,
+    taskTitle: run.ruleName, summary: run.message, createdAt: run.at,
+  }));
+  const items = [...approvals, ...automationApprovals, ...questions];
   const redact = await redactorFor(s.secrets, items.map(i => [i.roleName, i.taskTitle, i.summary].join('\n')).join('\n'));
   const clean = (text: string) => hidePaths(redact.text(text));
   return AttentionSummary.parse({
     items: items.map(i => ({ ...i, roleName: i.roleName && clean(i.roleName), taskTitle: clean(i.taskTitle),
       summary: clean(i.summary.replace(/^岗位需要制作人决定：/, '')).slice(0, 200) })),
-    approvalCount: approvals.length, questionCount: questions.length,
+    approvalCount: approvals.length + automationApprovals.length, questionCount: questions.length,
   });
 }

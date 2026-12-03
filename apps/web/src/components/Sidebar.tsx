@@ -1,6 +1,6 @@
 // 侧栏：品牌、新建任务、等你处理、搜索、导航、项目 / 分组列表、连接状态与主题切换。
 import { useEffect, useMemo, useState, type DragEvent } from 'react';
-import { FeatureKey, type AttentionItem, type AttentionSummary, type Group, type Project, type Task } from '@aic/protocol';
+import { FeatureKey, projectRemovalImpact, type AttentionItem, type AttentionSummary, type Group, type Project, type Task } from '@aic/protocol';
 import { ProjectSwitch } from './project-switch';
 import { RoleRosterButton } from './role-roster';
 import { Icon } from './Icon';
@@ -123,8 +123,8 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
             {attention.items.map((item) => (
               <li key={item.id} className="attention-item">
                 <div className="attention-item-head">
-                  <span className={'diff-comment-badge ' + (item.kind === 'approval' ? 'is-stale' : 'status-draft')}>
-                    {item.kind === 'approval' ? '待审批' : '岗位请示'}
+                  <span className={'diff-comment-badge ' + (item.kind === 'room_question' ? 'status-draft' : 'is-stale')}>
+                    {item.kind === 'automation' ? '自动化待审批' : item.kind === 'approval' ? '待审批' : '岗位请示'}
                   </span>
                   {item.roleName ? <strong>{item.roleName}</strong> : null}
                   <span>{item.taskTitle}</span>
@@ -206,10 +206,15 @@ function Section({ sec, open, onToggle, view, projects, groups, currentTaskId }:
         { label: '只看这个项目，折叠其他', onSelect: () => setPref('collapsed', projects.map((x) => 'p:' + x.id).filter((k) => k !== sec.key)) },
         { label: '重命名', onSelect: () => nameDialog({ title: '重命名项目', label: '名称', value: p.name, ok: '保存', hint: '只改工作台里的显示名称，不改文件夹名。', onSave: async (v) => { await renameProject(p.id, v); toast(`已重命名为“${v}”`); } }) },
         { label: '从列表中移除…', danger: true, onSelect: async () => {
-          const ok = await confirmDialog({ title: `移除“${p.name}”？`, ok: '移除', danger: true,
-            body: <><p>只是从工作台的项目列表里移除，<b>不会删除</b>文件夹里的任何文件。</p><p className="mono" style={{ margin: 0, wordBreak: 'break-all' }}>{p.path}</p></> });
-          if (!ok) return;
-          try { await removeProject(p.id); toast(`已移除“${p.name}”，文件夹没有改动`); } catch (e) { toastErrorOf(e); }
+          try {
+            const scope = await api.projectRemovalPreview(p.id);
+            if (scope.taskCount) { toast(`项目下还有 ${scope.taskCount} 个任务，请先处理完这些任务。`); return; }
+            const ok = await confirmDialog({ title: `移除“${scope.name}”？`,
+              ok: scope.ruleCount ? '移除项目并删除账本' : '移除项目', danger: true,
+              body: <><p>从工作台移除这个项目，磁盘上的文件夹和内容会保留。</p>
+                {scope.ruleCount > 0 && <p>{projectRemovalImpact(scope)}</p>}</> });
+            if (ok) { await removeProject(p.id, scope.revision); toast(`已移除“${scope.name}”，文件夹已保留`); }
+          } catch (e) { toastErrorOf(e); }
         } },
       ]);
     } else if (sec.group) {

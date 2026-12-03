@@ -1,6 +1,6 @@
 // 项目、文件夹浏览、分组
 import { Hono } from 'hono';
-import { CreateEnvironmentBody, CreateGroupBody, CreateProjectBody, FsBrowseQuery, PatchGroupBody, PatchProjectBody, PutPermissionRulesBody } from '@aic/protocol';
+import { CreateEnvironmentBody, CreateGroupBody, CreateProjectBody, FsBrowseQuery, ProjectRemovalQuery, projectRemovalImpact, PatchGroupBody, PatchProjectBody, PutPermissionRulesBody } from '@aic/protocol';
 import { environments, saveEnvironment, deleteEnvironment } from '../environments';
 import { browse } from '../fsbrowse';
 import type { Services } from '../services';
@@ -35,10 +35,14 @@ export function projectRoutes(s: Services) {
     requireLocal(c, '请在这台电脑上修改项目设置');
     return c.json(s.projects.patch(c.req.param('id'), await readBody(c, PatchProjectBody)));
   });
+  r.get('/projects/:id/removal-preview', c => c.json(s.projects.removalPreview(c.req.param('id'))));
   r.delete('/projects/:id', async (c) => {
     const id = c.req.param('id');
-    await confirmRemote(c, s, 'project.delete', id);
-    s.projects.delete(id);
+    const { revision } = parseQuery(c, ProjectRemovalQuery);
+    const scope = s.projects.checkRemoval(id, revision);
+    await confirmRemote(c, s, 'project.delete', id, scope.ruleCount ? projectRemovalImpact(scope) : undefined);
+    if (revision) s.projects.delete(id, revision);
+    else s.projects.delete(id);
     return c.json({ ok: true });
   });
 

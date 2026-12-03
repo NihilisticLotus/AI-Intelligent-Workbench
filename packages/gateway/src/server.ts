@@ -24,6 +24,9 @@ import { EventBus, EventStore } from './events';
 import { createApp } from './http/app';
 import { GroupService, ProjectService } from './projects';
 import type { Services } from './services';
+import { AutomationService } from './automations';
+import { HttpRequests } from './http/requests';
+import { startAutomationTriggers } from './automation-runtime';
 import { AttachmentService } from './attachments';
 import { IndependentCatalog } from './independent/catalog';
 import { IndependentDiscovery } from './independent/discovery';
@@ -337,12 +340,16 @@ async function startGateway(opts: GatewayOptions, dataDir: string, lock: Instanc
 
   const services: Services = {
     db, attachments, independent, independentDiscovery, independentRuntime, lastExit, auth, events, agents, agentSvc, profiles, secrets, processes, projects, groups, tasks, monitor, mcp, skills, longMemory, workspaces,
+    automations: new AutomationService(db, monitor), httpRequests: new HttpRequests(),
     history, port: () => port, lan, lanPairing, accessAudit, accessConfirmation,
     machine: { id: machineId, name: hostname(), os: process.platform === 'win32' ? 'windows' : process.platform },
     version: VERSION,
     bootId,
   };
 
+  services.automations.onChanged = (ruleId, runId, pending, taskId) => events.append({
+    type: 'automation.changed', taskId: taskId ?? null, sessionId: null, data: { ruleId, runId, pending },
+  });
   longMemory.historyRedactor=id=>outgoingRedactor(services,id);
   tasks.cleanSummary = async (id,body,environment) => {
     const {clean}=await outgoingRedactor(services,id,undefined,environment);
@@ -396,6 +403,7 @@ async function startGateway(opts: GatewayOptions, dataDir: string, lock: Instanc
 
   // 完成同步初始化后再开始后台检测，启动失败时没有遗留的检测请求。
   void agentSvc.startup().catch((e) => log(`检测 Agent 失败：${String(e)}`));
+  const automationTriggers = startAutomationTriggers(services.automations);
   rollback.length = 0;
   let closing: Promise<void> | undefined;
   let deferredStorage: Promise<void> | undefined;
@@ -407,12 +415,14 @@ async function startGateway(opts: GatewayOptions, dataDir: string, lock: Instanc
     clearInterval(cleanupTimer);
     tasks.stopAccepting();
     const commands = ws.close();
+    const stoppingTriggers = settle(() => automationTriggers.close());
+    const stoppingHttpRequests = settle(() => services.httpRequests.close());
     await settle(() => independentDiscovery.close());
     await settle(() => lan.stop());
     await settle(() => accessConfirmation.cancelAll());
     await settle(() => lanPairing.stop());
     await settle(() => agentSvc.shutdown());
-    const graceful = Promise.all([settle(() => tasks.shutdown(commands)), settle(() => mcp.close()), settle(() => attachments.close()),
+    const graceful = Promise.all([stoppingTriggers, stoppingHttpRequests, settle(() => tasks.shutdown(commands)), settle(() => mcp.close()), settle(() => attachments.close()),
       settle(() => workspaceCleanup), settle(() => workspaces.settle())]);
     let forced = false;
     if (opts.deadlineMs !== undefined) {

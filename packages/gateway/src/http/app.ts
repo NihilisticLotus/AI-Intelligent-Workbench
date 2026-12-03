@@ -13,6 +13,7 @@ import { attachmentError } from '../attachments';
 import { systemRoutes } from './system';
 import { accessRoutes } from './access';
 import { projectRoutes } from './projects';
+import { automationRoutes } from './automations';
 import { taskRoutes } from './tasks';
 import { agentRoutes } from './agents';
 import { independentRoutes } from './independent';
@@ -113,6 +114,9 @@ export function createApp(s: Services, opts: { webDist: string }) {
     await next();
   });
 
+  // 请求体、磁盘读取和局域网审计均可能跨越关服时刻。
+  app.use(`${API_BASE}/*`, (_c, next) => s.httpRequests.track(next));
+
   app.use(`${API_BASE}/*`, async (c, next) => {
     await next();
     if (isLocalRequest(c) || c.req.method === 'GET') return;
@@ -135,6 +139,7 @@ export function createApp(s: Services, opts: { webDist: string }) {
   app.route(API_BASE, systemRoutes(s));
   app.route(API_BASE, accessRoutes(s));
   app.route(API_BASE, projectRoutes(s));
+  app.route(API_BASE, automationRoutes(s));
   app.route(API_BASE, taskRoutes(s));
   app.route(API_BASE, historyRoutes(s));
   app.route(API_BASE, agentRoutes(s));

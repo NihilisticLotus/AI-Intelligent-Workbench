@@ -7,6 +7,7 @@ import { AccessConfirmRequest, AccessConfirmResolved, AccessPrompt, DeviceSource
 export * from './access';
 export * from './workspaces';
 export * from './automations';
+export * from './project-removal';
 export * from './permissions';
 export * from './security';
 export * from './monitor';
@@ -439,6 +440,7 @@ export const EventEnvelope = z.discriminatedUnion('type', [
   ev('access.confirm_requested', AccessConfirmRequest),
   ev('access.confirm_resolved', AccessConfirmResolved),
   ev('access.lan_suspended', z.object({})),
+  ev('automation.changed', z.object({ ruleId:Id,runId:Id.nullable(),pending:z.boolean() })),
   ev('task.created', z.object({ task: Task })),
   ev('task.updated', z.object({ task: Task })),
   ev('task.deleted', z.object({ id: Id })),
@@ -627,6 +629,17 @@ export const AUTH_HEADER = 'authorization';
 // ======================================================================
 
 /** /hello 里 features 的已知键；客户端遇到不认识的键直接忽略 */
+export const AutomationFolderListing = z.object({
+  folder: z.string(), parent: z.string().nullable(),
+  items: z.array(z.object({name:z.string(),folder:z.string()})), truncated: z.boolean(),
+});
+export type AutomationFolderListing = z.infer<typeof AutomationFolderListing>;
+export const AutomationSchedulePreview = z.object({ times: z.array(Ts).max(3) }).strict();
+export type AutomationSchedulePreview = z.infer<typeof AutomationSchedulePreview>;
+export const AutomationFolderQuery = z.object({ folder:z.string().max(512).default('.') }).strict();
+export const AutomationListQuery = z.object({ projectId:Id.optional(), archived:z.enum(['true','false']).optional() }).strict();
+export const AutomationRunPageQuery = z.object({cursor:Id.optional()}).strict();
+
 export const FeatureKey = {
   TaskUsage: 'taskUsage',
   FakeAgent: 'agents.fake',          // 演示 Agent

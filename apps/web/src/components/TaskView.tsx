@@ -19,6 +19,7 @@ import { Icon } from './Icon';
 import { IndependentTaskPanel } from './independent-task-panel';
 import { openDetail } from '../state/details';
 import { WorkViewSwitch } from './work-view-switch';
+import { TaskReminder } from './task-reminder';
 
 const EMPTY: EventEnvelope[] = [];
 
@@ -31,6 +32,7 @@ export function TaskView({ taskId, active = true }: { taskId: string; active?: b
     || (window.after === null && e.seq > window.snapshotSeq)),[window,log]);
   const history = useApp((s) => s.history[taskId]);
   const sideChat=useApp(s=>s.hello?.features[FeatureKey.SideChat]);
+  const automations=useApp(s=>s.hello?.features[FeatureKey.PageAutomations]);
   const learning=useApp(s=>s.hello?.features[FeatureKey.RoleLearning]);
   const approvals = useApp((s) => s.approvals);
   const sideOpen = usePref('sideOpen');
@@ -52,6 +54,8 @@ export function TaskView({ taskId, active = true }: { taskId: string; active?: b
     );
   }
   const [stText, shape] = taskStatusLabel(task);
+  const lessons=learning&&active ? <TaskLessonsPanel key={'lessons-'+task.id} task={task}
+    version={log.findLast(e=>e.type==='task.updated'||e.type==='handoff.progress'||e.type==='automation.changed')?.seq??0}/> : null;
   return (
     <>
       <main className="main">
@@ -76,11 +80,12 @@ export function TaskView({ taskId, active = true }: { taskId: string; active?: b
         <div className="main-body">
           <section className="content" aria-label="对话">
             <HistorySyncNotice/>
+            {automations && active && <TaskReminder key={task.id} taskId={task.id}/>}
             {history === 'error' ? <div style={{ padding: '0 var(--sp-5)' }}><ErrorNotice error={{ code: 'client.history', message: '对话记录读取失败', hint: '刷新页面再试一次。', actions: [{ label: '刷新页面', action: 'reload' }] }} /></div> : null}
-            {task.roomId===task.id ? <RoomView key={task.id} task={task} pending={pending} config={config} blocking={blocking?.data.error??null}/> : <>
+            {task.roomId===task.id ? <RoomView key={task.id} task={task} pending={pending} config={config} blocking={blocking?.data.error??null}>{lessons}</RoomView> : <>
             <Stream key={task.id} task={task} items={items} liveErrorSeq={blocking?.seq} loading={history !== 'done'} active={active} onOpenPlan={() => openDetail('plan')} />
             {task.agent === 'independent' ? <IndependentTaskPanel task={task} /> : null}
-            {learning&&<TaskLessonsPanel key={'lessons-'+task.id} task={task} version={log.findLast(e=>e.type==='task.updated'||e.type==='handoff.progress')?.seq??0}/>}
+            {lessons}
             <Composer key={task.id} task={task} pending={pending} config={config} blocking={blocking?.data.error??null} />
             </>}
           </section>

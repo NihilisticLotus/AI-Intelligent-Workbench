@@ -6,7 +6,7 @@ import { PermissionRuleSet, PermissionRulePreview, type PutPermissionRulesBody, 
 // 桌面和手机应用是 Authorization: Bearer。
 import {
   AttachmentInfo, AgentInfo, AgentLoginResult, AgentProfile, AgentTestResult, API_BASE, ApiError, Approval, DeleteProfileResult, Device, ErrorCode, EventEnvelope,
-  FsBrowseResult, Group, Hello, OkResult, Page, PairingCompleteResult, PairingStartResult, Project, RedetectResult, Task, TaskDraft,
+  FsBrowseResult, Group, Hello, OkResult, Page, PairingCompleteResult, PairingStartResult, Project, ProjectRemovalPreview, RedetectResult, Task, TaskDraft,
   type AgentKind, type AgentLoginBody, type CreateProfileBody, type DeviceKind, type PatchAgentBody, type PatchProfileBody, type PutTaskDraftBody,
 } from '@aic/protocol';
 import { z } from 'zod';
@@ -326,7 +326,12 @@ export class HttpClient {
   projectRules(id:string) {return this.request('GET',`/projects/${encodeURIComponent(id)}/rules`,{parse:oneOf(PermissionRuleSet)});}
   putProjectRules(id:string,body:PutPermissionRulesBody) {return this.request('PUT',`/projects/${encodeURIComponent(id)}/rules`,{body,parse:oneOf(PermissionRuleSet)});}
   approvalRule(id:string) {return this.request('GET',`/approvals/${encodeURIComponent(id)}/rule`,{parse:oneOf(PermissionRulePreview)});}
-  deleteProject(id: string) { return this.request('DELETE', `/projects/${encodeURIComponent(id)}`); }
+  projectRemovalPreview(id: string) {
+    return this.request('GET', `/projects/${encodeURIComponent(id)}/removal-preview`, { parse: ProjectRemovalPreview });
+  }
+  deleteProject(id: string, revision?: string) {
+    return this.request('DELETE', `/projects/${encodeURIComponent(id)}`, { query: { revision } });
+  }
   /** 只列文件夹；子文件夹很多时分页，cursor 传上一页的 nextCursor */
   browse(path?: string | null, cursor?: string | null) {
     return this.request('GET', '/fs/browse', { query: { path: path ?? undefined, cursor: cursor ?? undefined }, parse: FsBrowseResult });

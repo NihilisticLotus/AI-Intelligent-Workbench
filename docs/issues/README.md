@@ -240,7 +240,16 @@
 | [ISSUE-0232](ISSUE-0232-automation-reminder-capacity.md) | 已结束的任务回查占满新规则名额 | fixed | bug | 2026-12-03 | 2026-12-03 |
 | [ISSUE-0233](ISSUE-0233-automation-digest-duplicate-receipt.md) | 已处理的同一摘要仍被回执报告为待审 | fixed | bug | 2026-12-03 | 2026-12-03 |
 | [ISSUE-0234](ISSUE-0234-automation-approval-expiry.md) | 自动化写入审批超过两小时仍可处理 | fixed | bug | 2026-12-03 | 2026-12-03 |
+| [ISSUE-0235](ISSUE-0235-automation-archive-version.md) | 归档确认可能作用于另一标签刚修改的规则版本 | fixed | bug | 2026-12-03 | 2026-12-03 |
+| [ISSUE-0236](ISSUE-0236-automation-phone-navigation-width.md) | 增加自动化入口后底部导航超出 320 像素屏宽 | fixed | bug | 2026-12-03 | 2026-12-03 |
+| [ISSUE-0237](ISSUE-0237-automation-older-pending-receipt.md) | 旧待审批运行移出账本首页后无法从通知定位 | fixed | bug | 2026-12-03 | 2026-12-03 |
 | [ISSUE-0238](ISSUE-0238-automation-readonly-reminder.md) | 任务内的一次性只读回查可被改造成写动作 | fixed | bug | 2026-12-03 | 2026-12-03 |
+| [ISSUE-0239](ISSUE-0239-automation-http-shutdown.md) | 关闭工作台时网页文件试跑仍可能向已关的数据库写回执 | fixed | bug | 2026-12-03 | 2026-12-03 |
+| [ISSUE-0240](ISSUE-0240-automation-room-memory-review.md) | 每日复盘的建议落入讨论室后无法在该任务审阅 | fixed | bug | 2026-12-03 | 2026-12-03 |
+| [ISSUE-0241](ISSUE-0241-project-removal-ledger.md) | 移除零任务项目会一并清空未预览的自动化账本 | fixed | bug | 2026-12-03 | 2026-12-03 |
 | [ISSUE-0242](ISSUE-0242-automation-digest-catchup-day.md) | 跨午夜补跑的每日复盘选中了次日任务 | fixed | bug | 2026-12-03 | 2026-12-03 |
 | [ISSUE-0243](ISSUE-0243-automation-schema-fixtures.md) | 历史迁移样本保留了新建的自动化表 | fixed | 验收未通过 | 2026-12-03 | 2026-12-03 |
+| [ISSUE-0244](ISSUE-0244-automation-hardware-resume.md) | 实际 Windows 电源策略下的长期休眠补验 | open | 待办 | 2026-12-03 | — |
 | [ISSUE-0245](ISSUE-0245-offline-approval-fixture-timing.md) | 额度与手机停止夹具以短轮询误判任务状态 | fixed | 验收未通过 | 2026-12-03 | 2026-12-03 |
+| [ISSUE-0246](ISSUE-0246-http-read-shutdown.md) | 工作台退出后文件已阅查询仍访问已关闭的数据库 | fixed | bug | 2026-12-03 | 2026-12-03 |
+| [ISSUE-0247](ISSUE-0247-edge-acceptance-process-leak.md) | Windows 上验收脚本退出后临时 Edge 仍在运行 | fixed | 验收夹具 | 2026-12-03 | 2026-12-03 |

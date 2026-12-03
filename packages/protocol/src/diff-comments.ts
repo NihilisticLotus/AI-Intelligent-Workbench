@@ -117,10 +117,8 @@ export type ReviewSummaryRequest = z.infer<typeof ReviewSummaryRequest>;
 export const ReviewSummaryPreview = z.object({ text: z.string().min(1).max(REVIEW_SUMMARY_MAX_BYTES) }).strict();
 export type ReviewSummaryPreview = z.infer<typeof ReviewSummaryPreview>;
 
-export const AttentionItem = z.object({
+const attentionFields = z.object({
   id: z.string().min(1).max(160),
-  kind: z.enum(['approval', 'room_question']),
-  taskId: id,
   roomId: id.nullable(),
   approvalId: id.nullable(),
   roleName: z.string().nullable(),
@@ -128,6 +126,10 @@ export const AttentionItem = z.object({
   summary: z.string(),
   createdAt: ts,
 });
+export const AttentionItem = z.union([
+  attentionFields.extend({ kind: z.enum(['approval', 'room_question']), taskId: id }),
+  attentionFields.extend({ kind: z.literal('automation'), taskId: z.null(), projectId: id, ruleId: id, runId: id }),
+]);
 export type AttentionItem = z.infer<typeof AttentionItem>;
 
 export const AttentionSummary = z.object({

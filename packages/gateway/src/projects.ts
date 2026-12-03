@@ -1,5 +1,6 @@
 // 项目与分组
-import type { AgentKind, Group, PatchProjectBody, Project } from '@aic/protocol';
+import { createHash } from 'node:crypto';
+import type { AgentKind, Group, PatchProjectBody, Project, ProjectRemovalPreview } from '@aic/protocol';
 import type { Db } from './db';
 import { validateProjectDir } from './fsbrowse';
 import type { TaskService } from './tasks';
@@ -47,12 +48,35 @@ export class ProjectService {
     });
   }
 
-  /** 只移除工作台里的记录，不删除磁盘上的文件；项目下还有任务时拒绝 */
-  delete(id: string) {
-    this.get(id);
-    const n = this.db.get<{ n: number }>('SELECT COUNT(*) AS n FROM tasks WHERE project_id = ?', id)?.n ?? 0;
-    if (n > 0) throw Errors.conflict(`项目下还有 ${n} 个任务，暂时不能移除`, '请先处理完这些任务');
-    this.db.run('DELETE FROM projects WHERE id = ?', id);
+  /** 对照将被级联移除的规则和回执。用规则版本、发生记录与待批数识别预览之后的变化。 */
+  removalPreview(id: string): ProjectRemovalPreview {
+    const project = this.db.get<{name:string}>('SELECT name FROM projects WHERE id=?', id);
+    if (!project) throw Errors.notFound('找不到这个项目');
+    const taskCount = this.db.get<{n:number}>('SELECT COUNT(*) AS n FROM tasks WHERE project_id=?', id)!.n;
+    const rules = this.db.all<{id:string; revision:number; enabled:number; runs:number; last:number; pending:number}>(
+      `SELECT a.id,a.revision,a.enabled,count(r.id) AS runs,coalesce(max(r.rowid),0) AS last,
+       count(r.id) FILTER (WHERE r.status='pending') AS pending FROM automation_rules a
+       LEFT JOIN automation_runs r ON r.rule_id=a.id WHERE a.project_id=? GROUP BY a.id ORDER BY a.id`, id);
+    const revision = createHash('sha256').update(JSON.stringify([id,project.name,taskCount,rules])).digest('hex');
+    return { projectId:id, name:project.name, taskCount, ruleCount:rules.length, revision,
+      enabledCount:rules.reduce((n,r) => n+r.enabled,0), runCount:rules.reduce((n,r) => n+r.runs,0),
+      pendingCount:rules.reduce((n,r) => n+r.pending,0) };
+  }
+
+  checkRemoval(id: string, revision?: string) {
+    const scope = this.removalPreview(id);
+    if (scope.taskCount) throw Errors.conflict(`项目下还有 ${scope.taskCount} 个任务，暂时不能移除`, '请先处理完这些任务');
+    if ((revision !== undefined || scope.ruleCount > 0) && revision !== scope.revision) {
+      throw Errors.conflict('请重新预览项目移除范围，再确认自动化规则和运行记录的永久删除。');
+    }
+    return scope;
+  }
+
+  delete(id: string, revision?: string) {
+    this.db.tx(() => {
+      this.checkRemoval(id,revision);
+      this.db.run('DELETE FROM projects WHERE id=?',id);
+    });
   }
 }
 

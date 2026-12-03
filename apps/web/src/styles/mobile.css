@@ -90,7 +90,7 @@
 @media (max-width: 767px) {
   .app { --nav-height: calc(56px + env(safe-area-inset-bottom)); }
   .app > .bottomnav { height: var(--nav-height); padding-bottom: env(safe-area-inset-bottom); }
-  .bottomnav :is(a, button) { width: 48px; min-width: 48px; }
+  .bottomnav :is(a, button) { width: clamp(44px, 14.28%, 48px); min-width: 44px; }
   .side, .app.sb-drawer :is(.sidebar, .sb-scrim) { top: var(--visible-top, 0px); bottom: auto; height: calc(var(--app-height) - var(--nav-height)); }
   .side { left: env(safe-area-inset-left); width: auto; min-width: 0; padding-bottom: 0; }
   .app.sb-drawer .sidebar { left: env(safe-area-inset-left); padding-top: env(safe-area-inset-top); }

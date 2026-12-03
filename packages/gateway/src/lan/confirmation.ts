@@ -29,7 +29,7 @@ export class AccessConfirmation {
     });
   }
 
-  async require(actor: AccessActor, operation: AccessOperation, rawId?: string, signal?: AbortSignal): Promise<void> {
+  async require(actor: AccessActor, operation: AccessOperation, rawId?: string, signal?: AbortSignal, impact?: string): Promise<void> {
     if (!actor.remote) return;
     const objectId = auditObjectId(rawId);
     if (signal?.aborted || !this.pairing.hasLocalPage()) {
@@ -38,7 +38,8 @@ export class AccessConfirmation {
     }
     if (this.pending.size >= 64) throw Errors.rateLimited('电脑上待确认的操作太多', '请先处理已有请求');
     const id = newId('access');
-    const request = { id, operation, objectId, objectName: this.objectName(operation, objectId),
+    const name = this.objectName(operation, objectId);
+    const request = { id, operation, objectId, objectName: impact ? [name, impact].filter(Boolean).join(' · ') : name,
       deviceId: actor.id, deviceName: actor.name, ip: actor.ip, expiresAt: Date.now() + this.timeoutMs };
     const result = await new Promise<AccessConfirmOutcome>((complete, reject) => {
       const onAbort = () => { const entry = this.pending.get(id); if (entry) this.resolve(entry, 'unavailable'); };

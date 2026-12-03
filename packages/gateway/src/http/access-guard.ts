@@ -7,10 +7,10 @@ export function requireLocal(c: Ctx, message: string) {
   if (!isLocalRequest(c)) throw Errors.forbidden(message);
 }
 
-export function confirmRemote(c: Ctx, s: Services, operation: AccessOperation, objectId?: string) {
+export function confirmRemote(c: Ctx, s: Services, operation: AccessOperation, objectId?: string, impact?: string) {
   const device = c.get('device');
   return s.accessConfirmation.require({ id: device.id, name: device.name, ip: c.get('ip'), remote: !isLocalRequest(c) },
-    operation, objectId, c.req.raw.signal);
+    operation, objectId, c.req.raw.signal, impact);
 }
 
 export async function auditAccess<T>(c: Ctx, s: Services, action: string, objectId: string | undefined, run: () => T | Promise<T>): Promise<T> {

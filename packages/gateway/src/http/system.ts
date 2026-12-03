@@ -79,7 +79,7 @@ export function systemRoutes(s: Services) {
         [FeatureKey.IndependentRuntime]: true,
         [FeatureKey.PageAssets]: false,
         [FeatureKey.PageGenerate]: false,
-        [FeatureKey.PageAutomations]: false,
+        [FeatureKey.PageAutomations]: true,
         [FeatureKey.PageMonitor]: true,
         [FeatureKey.PageCapabilities]: true,
       },

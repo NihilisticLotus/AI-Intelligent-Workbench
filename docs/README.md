@@ -6,8 +6,8 @@
 
 | 文档 | 说明 |
 |---|---|
-| [design/design.md](design/design.md) | 架构设计 v0.4.83：安全回收、任务历史分页与审批重连；按轮保存改动摘要与受限配表读取；讨论室委派、权限继承与侧聊隔离；岗位、冻结记忆、受控技能提炼与团队模板；1.7 手机真机闭环及远程拒绝文案/副本报错分类修复；第二阶段 2.4 能力中心（下）技能库；2.3 / 2.3-R MCP 工具管家；2.2 监控告警与花费上限阀门；2.1 网络安全基线与防注入围栏 |
-| [design/ui-design.md](design/ui-design.md) | 界面设计 v0.3.64：项目切换、逐项回收与阅读位置恢复；最近完成轮、累计改动与配表预览；讨论室、子岗位请示与侧聊草稿；岗位抽屉、记忆面板、技能草稿审核与团队预览；项目设置与工作区远程拒绝就近红框与浮窗提示；能力中心 MCP 与技能包双标签及任务右侧连接开关；2.2 监控页；2.1 安全防护状态卡片 |
+| [design/design.md](design/design.md) | 架构设计 v0.4.84：安全回收、任务历史分页与审批重连；按轮保存改动摘要与受限配表读取；讨论室委派、权限继承与侧聊隔离；岗位、冻结记忆、受控技能提炼与团队模板；1.7 手机真机闭环及远程拒绝文案/副本报错分类修复；第二阶段 2.4 能力中心（下）技能库；2.3 / 2.3-R MCP 工具管家；2.2 监控告警与花费上限阀门；2.1 网络安全基线与防注入围栏 |
+| [design/ui-design.md](design/ui-design.md) | 界面设计 v0.3.65：项目切换、逐项回收与阅读位置恢复；最近完成轮、累计改动与配表预览；讨论室、子岗位请示与侧聊草稿；岗位抽屉、记忆面板、技能草稿审核与团队预览；项目设置与工作区远程拒绝就近红框与浮窗提示；能力中心 MCP 与技能包双标签及任务右侧连接开关；2.2 监控页；2.1 安全防护状态卡片 |
 | [prototype/index.html](prototype/index.html) | 可点击原型（双击打开）：工作台、看板、Agent、资产、生成、自动化、监控、能力 |
 
 ## 调研
@@ -156,7 +156,16 @@
 - [ISSUE-0232 已结束的任务回查占满新规则名额](issues/ISSUE-0232-automation-reminder-capacity.md)
 - [ISSUE-0233 已处理的同一摘要仍被回执报告为待审](issues/ISSUE-0233-automation-digest-duplicate-receipt.md)
 - [ISSUE-0234 自动化写入审批超过两小时仍可处理](issues/ISSUE-0234-automation-approval-expiry.md)
+- [ISSUE-0235 归档确认可能作用于另一标签刚修改的规则版本](issues/ISSUE-0235-automation-archive-version.md)
+- [ISSUE-0236 增加自动化入口后底部导航超出 320 像素屏宽](issues/ISSUE-0236-automation-phone-navigation-width.md)
+- [ISSUE-0237 旧待审批运行移出账本首页后无法从通知定位](issues/ISSUE-0237-automation-older-pending-receipt.md)
 - [ISSUE-0238 任务内的一次性只读回查可被改造成写动作](issues/ISSUE-0238-automation-readonly-reminder.md)
+- [ISSUE-0239 关闭工作台时网页文件试跑仍可能向已关的数据库写回执](issues/ISSUE-0239-automation-http-shutdown.md)
+- [ISSUE-0240 每日复盘的建议落入讨论室后无法在该任务审阅](issues/ISSUE-0240-automation-room-memory-review.md)
+- [ISSUE-0241 移除零任务项目会一并清空未预览的自动化账本](issues/ISSUE-0241-project-removal-ledger.md)
 - [ISSUE-0242 跨午夜补跑的每日复盘选中了次日任务](issues/ISSUE-0242-automation-digest-catchup-day.md)
 - [ISSUE-0243 历史迁移样本保留了新建的自动化表](issues/ISSUE-0243-automation-schema-fixtures.md)
+- [ISSUE-0244 实际 Windows 电源策略下的长期休眠补验](issues/ISSUE-0244-automation-hardware-resume.md)
 - [ISSUE-0245 额度与手机停止夹具以短轮询误判任务状态](issues/ISSUE-0245-offline-approval-fixture-timing.md)
+- [ISSUE-0246 退出时等待文件已阅查询](issues/ISSUE-0246-http-read-shutdown.md)
+- [ISSUE-0247 验收脚本退出后释放临时 Edge](issues/ISSUE-0247-edge-acceptance-process-leak.md)

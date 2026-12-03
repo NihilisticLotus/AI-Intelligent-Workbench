@@ -48,6 +48,8 @@ export interface Services {
   groups: GroupService;
   tasks: TaskService;
   monitor: MonitorService;
+  automations: import('./automations').AutomationService;
+  httpRequests: import('./http/requests').HttpRequests;
   mcp: McpHub;
   skills: SkillService;
   longMemory: import('./long-memory').LongMemory;

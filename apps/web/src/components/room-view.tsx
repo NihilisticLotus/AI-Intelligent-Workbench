@@ -9,7 +9,7 @@ import { Dialog, formatApiError } from './ui';
 import { ApprovalCard } from './Chat';
 import { Composer } from './Composer';
 import { Feedback, learningRequest, useLearningAction, useLearningRead } from './learning-controls';
-import type { ComponentProps } from 'react';
+import type { ComponentProps, ReactNode } from 'react';
 import { RoomRoundContent, useRoomHistory } from './room-history';
 import './rooms.css';
 
@@ -39,7 +39,7 @@ function RoomForm({projectId,close}:{projectId:string;close:()=>void}) {
   </Dialog>;
 }
 
-export function RoomView(props:ComponentProps<typeof Composer>) {
+export function RoomView({children,...props}:ComponentProps<typeof Composer>&{children?:ReactNode}) {
   const id=props.task.id, path='/tasks/'+encodeURIComponent(id)+'/room';
   const history=useRoomHistory(id),page=history.page,room=page?.room;
   const {error,setError,refresh}=history;
@@ -72,7 +72,7 @@ export function RoomView(props:ComponentProps<typeof Composer>) {
     {mode==='mention'&&<label>点名 <select disabled={remote} value={target||room?.leadId||''} onChange={e=>setTarget(e.target.value)}>{room?.members.map(m=><option value={m.id} key={m.id}>@{m.name}</option>)}</select></label>}
     {mode==='lead'&&<label><input type="checkbox" disabled={remote} checked={split} onChange={e=>setSplit(e.target.checked)}/> 主理人拆单</label>}
     {running&&<button className="btn" disabled={remote} onClick={()=>void api.request('POST',path+'/stop').then(refresh).catch(e=>setError(formatApiError(e)))}>停止讨论</button>}
-  </div><Composer key={id} {...props} roomBlocked={!room||running||remote} sendRoom={async text=>{
+  </div>{children}<Composer key={id} {...props} roomBlocked={!room||running||remote} sendRoom={async text=>{
     await api.request('POST',path,{query:{recent:1},parse:Room,body:{text,mode,split:mode==='lead'&&split,...(mode==='mention'?{targetId:target||room?.leadId}:{})}});
     await history.read('latest');refresh();
   }}/></>;

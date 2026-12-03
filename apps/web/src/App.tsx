@@ -14,6 +14,7 @@ import { requestFocusApproval } from './components/focus';
 import { AgentsPage } from './pages/AgentsPage';
 import { CapabilitiesPage } from './pages/CapabilitiesPage';
 import { MonitorPage } from './pages/MonitorPage';
+import { AutomationsPage } from './pages/automations-page';
 import { SettingsPage } from './pages/SettingsPage';
 import { ProjectSettingsPage } from './pages/project-settings-page';
 import { PairingPage } from './pages/PairingPage';
@@ -66,6 +67,7 @@ function Shell() {
   const workView = usePref('workView');
   const approvals = useApp((s) => s.approvals);
   const tasks = useApp((s) => s.tasks);
+  const automations = useApp(s => s.hello?.features[FeatureKey.PageAutomations]);
   const pending = useMemo(() => Object.values(approvals).filter((a) => a.status === 'pending').sort((a, b) => a.createdAt - b.createdAt), [approvals]);
   // 窄屏（<768px）：侧栏改成抽屉，由底部导航的“任务列表”打开；换页面（点了某个任务）后自动收起
   const [drawer, setDrawer] = useState(false);
@@ -129,7 +131,8 @@ function Shell() {
       {pageRoute.page === 'home' && workView === 'chat' ? <Home /> : null}
       {pageRoute.page === 'feature' && pageRoute.key === FeatureKey.PageMonitor ? <MonitorPage /> : null}
       {pageRoute.page === 'feature' && pageRoute.key === FeatureKey.PageCapabilities ? <CapabilitiesPage /> : null}
-      {pageRoute.page === 'feature' && pageRoute.key !== FeatureKey.PageMonitor && pageRoute.key !== FeatureKey.PageCapabilities ? (
+      {pageRoute.page === 'feature' && pageRoute.key === FeatureKey.PageAutomations && automations ? <AutomationsPage /> : null}
+      {pageRoute.page === 'feature' && pageRoute.key !== FeatureKey.PageMonitor && pageRoute.key !== FeatureKey.PageCapabilities && !(pageRoute.key===FeatureKey.PageAutomations && automations) ? (
         <main className="main"><div className="content-scroll"><div className="page">
           <div className="empty"><h3>这个页面还没有开放</h3><p>它会在后续阶段提供。</p></div>
         </div></div></main>

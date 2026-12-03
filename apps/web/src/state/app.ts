@@ -1,5 +1,6 @@
 // 应用状态与操作：启动、配对、REST 快照、WebSocket 实时事件、各种用户操作。
 // 网页界面也只是 /api/v1 的普通客户端，这里不做任何“只有本机才能用”的捷径。
+import { openAutomationRun } from './automation-navigation';
 import {
   TaskHistoryPage, TaskHistoryPart, EventEnvelope as HistoryEnvelope, HistoryOversizedEvent,
   PromptResult, type HandoffTarget, type HandoffSendOptions, ErrorCode, type AgentKind, type AgentLoginBody, type AgentProfile, type ApiError, type CreateProfileBody, type Device,
@@ -92,12 +93,14 @@ function flushEvents() {
 }
 
 /** 桌面提示和读屏播报只使用 Gateway 已脱敏的待办快照。过期事件不再播报。 */
-export async function notifyPendingAttention(approvals: Set<string>, rooms: Set<string>) {
-  if (!approvals.size && !rooms.size) return;
+export async function notifyPendingAttention(approvals: Set<string>, rooms: Set<string>, automationRuns = new Set<string>()) {
+  if (!approvals.size && !rooms.size && !automationRuns.size) return;
   const snapshot = await api.attention();
   for (const item of snapshot.items) {
-    const approval = item.approvalId !== null;
-    if (item.approvalId ? !approvals.has(item.approvalId) : !rooms.has(item.taskId)) continue;
+    const approval = item.kind !== 'room_question';
+    if (item.kind === 'automation') {
+      if (!automationRuns.has(item.runId)) continue;
+    } else if (item.approvalId ? !approvals.has(item.approvalId) : !rooms.has(item.taskId)) continue;
     const subject = [item.roleName, item.taskTitle].filter(Boolean).join(' · ');
     const title = (approval ? '有审批等你处理' : '岗位需要你决定') + (subject ? ' · ' + subject : '');
     announce(title + '：' + item.summary);
@@ -106,6 +109,10 @@ export async function notifyPendingAttention(approvals: Set<string>, rooms: Set<
 }
 
 export function openAttentionItem(item: AttentionItem) {
+  if (item.kind === 'automation') {
+    openAutomationRun(item.projectId, item.ruleId, item.runId);
+    return;
+  }
   setPref('workView', 'chat');
   navigate({ page: 'task', taskId: item.taskId });
   if (item.approvalId) requestFocusApproval(item.approvalId);
@@ -119,7 +126,12 @@ function sideEffects(before: AppState, batch: EventEnvelope[]) {
   }
   const approvals = new Set<string>();
   const rooms = new Set<string>();
+  const automationRuns = new Set<string>();
   for (const ev of batch) {
+    if (ev.type === 'automation.changed') {
+      attentionVersion.set(v => v + 1);
+      if (ev.data.pending && ev.data.runId) automationRuns.add(ev.data.runId);
+    }
     if (ev.type === 'access.lan_suspended') lanSuspendedSeq.set(() => ev.seq);
     if (ev.type === 'pairing.requested') pairingUsedSeq.set(() => ev.seq);
     const prompts = accessPromptStore.get();
@@ -159,7 +171,7 @@ function sideEffects(before: AppState, batch: EventEnvelope[]) {
       void loadProfiles(ev.data.agent.kind).catch(() => { /* 下次再说 */ });
     }
   }
-  void notifyPendingAttention(approvals, rooms).catch(() => { /* 无可核对的摘要；侧栏提供重试。 */ });
+  void notifyPendingAttention(approvals, rooms, automationRuns).catch(() => { /* 无可核对的摘要；侧栏提供重试。 */ });
 }
 
 // ---------- 启动 ----------
@@ -538,8 +550,8 @@ export async function renameProject(id: string, name: string) {
 export async function saveProjectSettings(id:string,body:import('@aic/protocol').PatchProjectBody) {
   const p=await api.patchProject(id,body);set(s=>({...s,projects:upsert(s.projects,p)}));return p;
 }
-export async function removeProject(id: string) {
-  await api.deleteProject(id);
+export async function removeProject(id: string, revision: string) {
+  await api.deleteProject(id, revision);
   set((s) => {
     const tasks = Object.fromEntries(Object.entries(s.tasks).filter(([, t]) => t.projectId !== id));
     return { ...s, projects: s.projects.filter((p) => p.id !== id), tasks };

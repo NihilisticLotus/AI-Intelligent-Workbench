@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { AccessConfirmRequest, AccessConfirmResolved, AccessPrompt, DeviceSource, LanPairingPending, LanPairingRequest, LanPairingResolved } from './access';
 export * from './access';
 export * from './workspaces';
+export * from './automations';
 export * from './permissions';
 export * from './security';
 export * from './monitor';

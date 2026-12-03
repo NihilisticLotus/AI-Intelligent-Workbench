@@ -45,6 +45,7 @@
 | [acceptance/review-ranges.md](acceptance/review-ranges.md) | 区间批注、版本已阅、修订对照与摘要导出的双端验收 |
 | [acceptance/review-turn-tables.md](acceptance/review-turn-tables.md) | 最近完成轮、累计改动和配表只读预览的桌面及配对窄屏验收 |
 | [acceptance/workbench-review-2026-12-01.md](acceptance/workbench-review-2026-12-01.md) | 全工作台复审、问题单、冻结源码门禁与配对窄屏 Edge 证据 |
+| [acceptance/step-2.7.md](acceptance/step-2.7.md) | 日历、文件触发、白名单审批和任务回查的离线与 Edge 验收 |
 | [acceptance/workbench-b.md](acceptance/workbench-b.md) | 工作副本预览、执行复核、跨项目原任务、长会话与待办恢复；离线与配对 Edge 验收 |
 | [acceptance/step-2.6.md](acceptance/step-2.6.md) | 三种发言规则、权限继承、父任务取消、侧聊隔离及独立复审的离线浏览器证据 |
 | [acceptance/orca-batch-1.md](acceptance/orca-batch-1.md) | Orca 第一批合入验收：讨论室直达子任务 Diff 行级意见回传、文件再变更过时告警、并行看板岗位标识与「待你决定」聚合 |
@@ -147,3 +148,14 @@
 - [ISSUE-0227 关闭工作台时排空交接中的请求](issues/ISSUE-0227-gateway-shutdown-inflight.md)
 - [ISSUE-0228 交接验收按实际开始与收据等待](issues/ISSUE-0228-handoff-fixture-waits.md)
 - [ISSUE-0229 刷新副本清单与项目弹框就绪](issues/ISSUE-0229-edge-workbench-settle.md)
+
+### 2026-12-03 定时与文件自动化问题单
+
+- [ISSUE-0230 文件变化已入账后丢失回执会误停规则](issues/ISSUE-0230-file-trigger-lost-receipt.md)
+- [ISSUE-0231 重启调度器会缩短两条休眠补跑之间的间隔](issues/ISSUE-0231-catchup-stagger-restart.md)
+- [ISSUE-0232 已结束的任务回查占满新规则名额](issues/ISSUE-0232-automation-reminder-capacity.md)
+- [ISSUE-0233 已处理的同一摘要仍被回执报告为待审](issues/ISSUE-0233-automation-digest-duplicate-receipt.md)
+- [ISSUE-0234 自动化写入审批超过两小时仍可处理](issues/ISSUE-0234-automation-approval-expiry.md)
+- [ISSUE-0238 任务内的一次性只读回查可被改造成写动作](issues/ISSUE-0238-automation-readonly-reminder.md)
+- [ISSUE-0242 跨午夜补跑的每日复盘选中了次日任务](issues/ISSUE-0242-automation-digest-catchup-day.md)
+- [ISSUE-0243 历史迁移样本保留了新建的自动化表](issues/ISSUE-0243-automation-schema-fixtures.md)

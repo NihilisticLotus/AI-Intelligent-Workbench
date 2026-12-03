@@ -1,3 +1,4 @@
+import { restoreV36 } from './fixtures/schema-v31';
 import { renameSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
@@ -146,13 +147,13 @@ it('v35 单行批注升级后保持原值，重开保留已阅指纹并随任务
   openDb(file).close();
   const old = new DatabaseSync(file);
   try {
-    old.exec('DROP TABLE workspace_file_reviews; ALTER TABLE diff_comments DROP COLUMN end_line; ALTER TABLE diff_comments DROP COLUMN excerpt_verified; PRAGMA user_version=35;');
+    old.exec(restoreV36 + 'DROP TABLE workspace_file_reviews; ALTER TABLE diff_comments DROP COLUMN end_line; ALTER TABLE diff_comments DROP COLUMN excerpt_verified; PRAGMA user_version=35;');
     old.exec("INSERT INTO tasks(id, project_id, title, prompt, status, permission_level, agent, last_activity_at, created_at, updated_at) VALUES('old','p','旧任务','原内容','review','ask','fake',1,1,1)");
     old.exec("INSERT INTO diff_comments(id,task_id,file_path,side,new_line,line_kind,line_text,patch_hash,body,created_at,updated_at) VALUES('c','old','音效.txt','new',2,'add','音量','旧版','复核',1,1)");
   } finally { old.close(); }
   const migrated = openDb(file);
   try {
-    expect(migrated.get('PRAGMA user_version')).toEqual({user_version:36});
+    expect(migrated.get('PRAGMA user_version')).toEqual({user_version:37});
     expect(migrated.get("SELECT new_line,end_line,excerpt_verified,body FROM diff_comments WHERE id='c'")).toEqual({new_line:2,end_line:null,excerpt_verified:0,body:'复核'});
     expect(() => migrated.run("UPDATE diff_comments SET end_line=1 WHERE id='c'")).toThrow();
     migrated.run('INSERT INTO workspace_file_reviews(task_id,path_hash,patch_hash) VALUES(?,?,?)','old','a'.repeat(64),'b'.repeat(64));

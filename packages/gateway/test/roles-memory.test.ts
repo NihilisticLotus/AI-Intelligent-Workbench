@@ -266,7 +266,7 @@ it('真实 v31 任务和事件升级后可检索，索引丢失可由原表恢�
     old.exec("INSERT INTO tasks(id,project_id,title,prompt,status,permission_level,agent,last_activity_at,created_at,updated_at) VALUES('old','p','旧任务','验证回放','review','ask','fake',1,1,1)");
     old.prepare("INSERT INTO events(task_id,type,payload,ts) VALUES('old','message.user',?,1)").run(JSON.stringify({messageId:'m',text:'旧事件正文'}));
     old.close();const upgraded=openDb(file);
-    expect(upgraded.get('PRAGMA user_version')).toEqual({user_version:36});expect(upgraded.get("SELECT role_id FROM tasks WHERE id='old'")).toEqual({role_id:null});
+    expect(upgraded.get('PRAGMA user_version')).toEqual({user_version:37});expect(upgraded.get("SELECT role_id FROM tasks WHERE id='old'")).toEqual({role_id:null});
     expect(upgraded.get("SELECT text FROM session_search_fts WHERE rowid=1")?.text).toBe('旧事件正文');
     upgraded.run("UPDATE events SET replay=1 WHERE seq=1");
     expect(upgraded.get("SELECT text FROM session_search_fts WHERE rowid=1")).toBeUndefined();

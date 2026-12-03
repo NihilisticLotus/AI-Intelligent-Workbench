@@ -492,7 +492,7 @@ export class MonitorService {
    * 仅在新任务或新回合启动前执行阀门检查；绝不中断已在运行中的当前回合。
    * 默认策略（block_unattended）只拦截自动化/Webhook/委派来源，始终放行制作人手动消息。
    */
-  assertCanStartTurn(agent: AgentKind, sourceInput: TaskSource = 'manual', nowMs?: number, taskId: string | null = null): void {
+  assertCanStartTurn(agent: AgentKind | null, sourceInput: TaskSource = 'manual', nowMs?: number, taskId: string | null = null): void {
     const source = TaskSource.parse(sourceInput);
     const evals = this.evaluateCaps(nowMs);
     for (const ev of evals) {

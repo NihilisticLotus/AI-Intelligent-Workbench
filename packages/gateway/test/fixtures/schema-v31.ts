@@ -1,5 +1,8 @@
-/** 创建旧版本迁移样本时，先移除 v32 的派生结构，保留真实 v31 任务和事件。 */
-export const restoreV31 = `
+/** 从当前库还原 v36 测试样本，同时移除 v37 的账本与规则。 */
+export const restoreV36 = 'DROP TABLE automation_runs; DROP TABLE automation_rules; PRAGMA user_version=36;';
+
+/** 创建旧版本迁移样本时，移除后续结构，保留真实 v31 任务和事件。 */
+export const restoreV31 = restoreV36 + `
   DROP TABLE workspace_file_reviews; DROP TABLE workspace_latest_turn; DROP TABLE diff_comments; DROP TABLE side_threads; DROP TABLE task_links; DROP TABLE room_rounds; DROP TABLE rooms;
   DROP INDEX idx_search_delta; DROP TRIGGER search_checkpoint_add; DROP TRIGGER search_checkpoint_remove;
   DROP TRIGGER search_handoff_add; DROP TRIGGER search_handoff_remove; DROP TRIGGER search_handoff_edit; DROP TRIGGER search_event_edit;

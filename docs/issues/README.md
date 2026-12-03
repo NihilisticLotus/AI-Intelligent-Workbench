@@ -235,3 +235,11 @@
 | [ISSUE-0227](ISSUE-0227-gateway-shutdown-inflight.md) | 关闭 Gateway 时交接中的请求可能访问已关闭的数据库 | fixed | bug | 2026-12-03 | 2026-12-03 |
 | [ISSUE-0228](ISSUE-0228-handoff-fixture-waits.md) | 交接验收用夹具计时误判真实收据 | fixed | 验收未通过 | 2026-12-03 | 2026-12-03 |
 | [ISSUE-0229](ISSUE-0229-edge-workbench-settle.md) | 刷新副本清单时仍可点击尚未就绪的预览 | fixed | bug | 2026-12-03 | 2026-12-03 |
+| [ISSUE-0230](ISSUE-0230-file-trigger-lost-receipt.md) | 文件变化已入账后丢失回执会误停规则 | fixed | bug | 2026-12-03 | 2026-12-03 |
+| [ISSUE-0231](ISSUE-0231-catchup-stagger-restart.md) | 重启调度器会缩短两条休眠补跑之间的间隔 | fixed | bug | 2026-12-03 | 2026-12-03 |
+| [ISSUE-0232](ISSUE-0232-automation-reminder-capacity.md) | 已结束的任务回查占满新规则名额 | fixed | bug | 2026-12-03 | 2026-12-03 |
+| [ISSUE-0233](ISSUE-0233-automation-digest-duplicate-receipt.md) | 已处理的同一摘要仍被回执报告为待审 | fixed | bug | 2026-12-03 | 2026-12-03 |
+| [ISSUE-0234](ISSUE-0234-automation-approval-expiry.md) | 自动化写入审批超过两小时仍可处理 | fixed | bug | 2026-12-03 | 2026-12-03 |
+| [ISSUE-0238](ISSUE-0238-automation-readonly-reminder.md) | 任务内的一次性只读回查可被改造成写动作 | fixed | bug | 2026-12-03 | 2026-12-03 |
+| [ISSUE-0242](ISSUE-0242-automation-digest-catchup-day.md) | 跨午夜补跑的每日复盘选中了次日任务 | fixed | bug | 2026-12-03 | 2026-12-03 |
+| [ISSUE-0243](ISSUE-0243-automation-schema-fixtures.md) | 历史迁移样本保留了新建的自动化表 | fixed | 验收未通过 | 2026-12-03 | 2026-12-03 |

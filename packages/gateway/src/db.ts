@@ -438,6 +438,26 @@ const MIGRATIONS: string[] = [
      patch_hash TEXT NOT NULL,
      PRIMARY KEY(task_id,path_hash)
    ) WITHOUT ROWID;`,
+  // v37：规则的版本、触发游标与受理回执随动作一起提交；拒绝与过期记录同样保留。
+  `CREATE TABLE automation_rules(
+     id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+     input TEXT NOT NULL, revision INTEGER NOT NULL, enabled INTEGER NOT NULL DEFAULT 0,
+     previewed INTEGER NOT NULL DEFAULT 0, archived_at INTEGER, next_at INTEGER, file_cursor TEXT,
+     reminder_key TEXT, reminder_minutes INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+     UNIQUE(project_id,reminder_key)
+   );
+   CREATE INDEX idx_automation_active ON automation_rules(enabled,next_at);
+   CREATE INDEX idx_automation_project ON automation_rules(project_id,archived_at,created_at);
+   CREATE TABLE automation_runs(
+     id TEXT PRIMARY KEY, rule_id TEXT NOT NULL REFERENCES automation_rules(id) ON DELETE CASCADE,
+     project_id TEXT NOT NULL, revision INTEGER NOT NULL, occurrence_key TEXT NOT NULL, signature TEXT NOT NULL,
+     source TEXT NOT NULL, status TEXT NOT NULL, message TEXT NOT NULL, at INTEGER NOT NULL, finished_at INTEGER,
+     task_id TEXT, proposal TEXT, decided_by TEXT, UNIQUE(rule_id,occurrence_key)
+   );
+   CREATE INDEX idx_automation_history ON automation_runs(rule_id);
+   CREATE INDEX idx_automation_clock_dispatch ON automation_runs(at DESC) WHERE source IN ('schedule','catchup') AND occurrence_key GLOB 'schedule:*';
+   CREATE UNIQUE INDEX idx_automation_one_pending ON automation_runs(rule_id) WHERE status='pending';
+   CREATE INDEX idx_automation_pending ON automation_runs(status,at);`,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

@@ -154,10 +154,17 @@ try{
   assert.equal(calls.length-firstCalls,2);
   await pc.check("document.querySelector('.history-sync')?.innerText.includes('每日上限')");
   await pc.read("document.querySelector('.team-work').scrollIntoView({block:'center'})");await pc.shot('team-budget');
+  // 另一岗位上一轮已交付，现在从班底删除。额度恢复后仍能续办数值原任务。
+  assert.equal((await t.api('DELETE','/learning/roles/'+roles[2],{token})).status,200);
   s.monitor.deleteRule(cap.rule.id);
   await pc.press('继续此任务');
   await until(()=>s.db.get<{n:number}>("SELECT count(*) AS n FROM room_rounds WHERE room_id=? AND state='done'",room)!.n===2,'额度恢复后的原任务完成');
   assert.equal(calls.length-firstCalls,4);
+  assert.equal(calls.slice(firstCalls).filter(role=>role===roles[2]).length,0);
+  assert.equal(s.db.get<{n:number}>('SELECT count(*) AS n FROM room_work_receipts')!.n,4);
+  await pc.check("Array.from(document.querySelectorAll('.team-work .room-work-row')).some(row=>row.innerText.includes('数值')&&row.innerText.includes('已完成'))");
+  await pc.check("!document.querySelector('.history-sync') && !("+pc.button('停止讨论')+")");
+  await pc.read("document.querySelector('.team-work').scrollIntoView({block:'center'})");await pc.shot('review-resumed');
   assert.deepEqual(errors,[]);
   console.log('ROOM_WORK_OK',JSON.stringify({root,receipts,calls:firstCalls,budgetCalls:calls.length-firstCalls}));
 }finally{

@@ -1,6 +1,6 @@
 import { CreateTaskBody, Room, RoomReply, type CreateRoom, type Role, type RoomTurn } from '@aic/protocol';
 import type { Services } from './services';
-import { getRole } from './roles';
+import { findRole, getRole } from './roles';
 import { clipBytes } from './handoff/budget';
 import { taskFiles } from './task-files';
 import { readRoomRound } from './room-history';
@@ -98,6 +98,7 @@ export class Rooms {
 class RoomRound {
   readonly id:string;
   readonly ledger?:RoomLedger;
+  private readonly restored:boolean;
   private suspending=false;
   done?:Promise<void>;
   private stopped?:{state:'cancelled'|'paused';note:string};
@@ -108,6 +109,7 @@ class RoomRound {
   private posts:Post[]=[];
   private questionNotice?:string;
   constructor(private s:Services,private room:Room,private input:RoomTurn,restored?:Round) {
+    this.restored=!!restored;
     this.id=restored?.id??newId('round');
     this.tasks.add(room.taskId);
     if(!restored)s.db.run("INSERT INTO room_rounds(id,room_id,text,mode,state) VALUES(?,?,?,?,'running')",this.id,room.taskId,input.text,input.mode);
@@ -156,18 +158,13 @@ class RoomRound {
       if(a.state==='ready'){
         try{
           ledger.checkAccess(taskId);
-          if(a.previousId)this.s.monitor.assertCanStartTurn(this.s.tasks.get(taskId).agent,'delegated',undefined,taskId);
-        }catch(error){
-          ledger.block(id,error instanceof Error?error.message:'请核对岗位与额度');continue;
-        }
-        try{
           const reply=await this.invoke(taskId,roleId,topic,stage,mayDelegate,a);
           if(!reply.question)return reply;
         }catch(error){
-          if(!this.stopped && a.previousId){
-            if(error instanceof AppError && [403,404,429].includes(error.status)){ledger.block(id,error.message);continue;}
-            if(ledger.failSettled(id))continue;
-          }
+          if(this.stopped)throw error;
+          // 名额与权限可以在排队中变化。只有尚未调用的尝试能保留为同一条待办。
+          if(error instanceof AppError && [403,404,409,429].includes(error.status) && ledger.blockIfReady(id,error.message))continue;
+          if(a.previousId && ledger.failSettled(id))continue;
           throw error;
         }
         continue;
@@ -183,22 +180,25 @@ class RoomRound {
     this.check();
     const prior=this.room.rounds.slice(-3).map(r=>({议题:r.text,结论:r.posts.at(-1)?.text,请示:r.note}));
     // 拆单时告诉主理人各岗位实际负责什么、使用哪个模型及请求上限。
-    const members=mayDelegate ? this.room.members.map(member=>{
-      const role=getRole(this.s.db,member.id);
-      return {...member,persona:role.persona.slice(0,500),agent:role.agent,model:role.independent?.selection.modelId??role.model,
-        maxRequests:role.independent?.requestBudget.maxRequests,enabled:role.enabled};
-    }).filter(member=>member.enabled) : this.room.members;
+    const members=mayDelegate ? this.room.members.flatMap(member=>{
+      const role=findRole(this.s.db,member.id);
+      if(!role?.enabled)return [];
+      return [{...member,persona:role.persona.slice(0,500),agent:role.agent,model:role.independent?.selection.modelId??role.model,
+        maxRequests:role.independent?.requestBudget.maxRequests,enabled:role.enabled}];
+    }) : this.room.members;
     const context={stage,roleId,topic:prompt,previous:JSON.stringify(prior).slice(0,8000),members,mayDelegate};
     const instruction='按岗位职责回答。只返回 JSON，summary 写结论，progress 表示是否取得新进展。需要制作人决定时把问题写入 question。'
       +(mayDelegate?'确需拆单时用 delegates 数组，每项含 roleId 与 prompt，可设 parallel 为 true。':'本次仅发言，不可转派。');
     const after=this.s.events.lastSeq();
     const content=instruction+(attempt?' 可给问题附 options 字符串数组供制作人选择。':'')+'\n协作输入 '+JSON.stringify(context);
     const input=wrapProvenance('delegated','讨论室调度',content);
-    await this.s.tasks.roomTurn(taskId,input,!!attempt?.previousId || stage==='汇总' || this.posts.length>0,
+    const resumed=attempt && (attempt.previousId!==null || attempt.revision>1);
+    const automatic=this.restored || !!resumed || stage==='汇总' || this.posts.length>0;
+    await this.s.tasks.roomTurn(taskId,input,automatic,
       attempt ? {
         check:()=>this.ledger!.checkAccess(taskId),
         claim:()=>this.ledger!.claim(attempt,input),
-        settled:()=>{this.s.db.run('UPDATE room_attempts SET settled=1 WHERE id=?',attempt.id);},
+        settled:()=>{this.s.db.run("UPDATE room_attempts SET settled=1 WHERE id=? AND state='running'",attempt.id);},
       } : undefined);
     this.check();
     const reply=decodeRoomReply(this.s.events.completedMessages(taskId,1,after)[0]?.text ?? '');

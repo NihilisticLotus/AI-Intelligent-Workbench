@@ -3,13 +3,19 @@ import type { z } from 'zod';
 import type { Db } from './db';
 import { Errors,newId } from './util';
 
-export function getRole(db: Db, id: string) {
+export function findRole(db: Db, id: string) {
   const row = db.get<{config:string}>('SELECT config FROM roles WHERE id=?',id);
-  if (!row) throw Errors.notFound('岗位已删除或不存在');
+  if (!row) return null;
   const skillIds=db.all<{skill_id:string}>('SELECT skill_id FROM role_skills WHERE role_id=? ORDER BY position',id).map(r=>r.skill_id);
   const serverIds=db.all<{server_id:string}>('SELECT server_id FROM role_servers WHERE role_id=? ORDER BY position',id).map(r=>r.server_id);
   return Role.parse({ ...JSON.parse(row.config),id,skillIds,serverIds });
 }
+export function getRole(db: Db, id: string) {
+  const role=findRole(db,id);
+  if(!role)throw Errors.notFound('岗位已删除或不存在');
+  return role;
+}
+
 export function listRoles(db: Db) {
   return db.all<{id:string}>('SELECT id FROM roles ORDER BY rowid').map(r => getRole(db,r.id));
 }

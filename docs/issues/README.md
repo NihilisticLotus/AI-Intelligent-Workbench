@@ -254,3 +254,9 @@
 | [ISSUE-0246](ISSUE-0246-http-read-shutdown.md) | 工作台退出后文件已阅查询仍访问已关闭的数据库 | fixed | bug | 2026-12-03 | 2026-12-03 |
 | [ISSUE-0247](ISSUE-0247-edge-acceptance-process-leak.md) | Windows 上验收脚本退出后临时 Edge 仍在运行 | fixed | 验收夹具 | 2026-12-03 | 2026-12-03 |
 | [ISSUE-0248](ISSUE-0248-room-attempt-settlement.md) | 岗位在排队或停止凭据不足时显示了错误的执行状态 | fixed | 实现复审 | 2026-12-07 | 2026-12-07 |
+| [ISSUE-0249](ISSUE-0249-room-queued-sibling.md) | 排队岗位改权会关闭兄弟岗位的请示 | fixed | 独立复审 | 2026-12-07 | 2026-12-07 |
+| [ISSUE-0250](ISSUE-0250-room-settled-retry.md) | 已收尾的续办会因读取材料失败而重新使用旧尝试 | fixed | 独立复审 | 2026-12-07 | 2026-12-07 |
+| [ISSUE-0251](ISSUE-0251-room-restored-budget.md) | 重启恢复首条拆单时遗漏后台额度 | fixed | 独立复审 | 2026-12-07 | 2026-12-07 |
+| [ISSUE-0252](ISSUE-0252-room-deleted-sibling.md) | 删除已交付岗位会阻断其他岗位续办 | fixed | 独立复审 | 2026-12-07 | 2026-12-07 |
+| [ISSUE-0253](ISSUE-0253-room-answer-redaction.md) | 共享答复可能包含只在子任务出现的私有值 | fixed | 独立复审 | 2026-12-07 | 2026-12-07 |
+| [ISSUE-0254](ISSUE-0254-room-lost-answer-receipt.md) | 回包丢失后读取旧回执依赖历史材料 | fixed | 独立复审 | 2026-12-07 | 2026-12-07 |

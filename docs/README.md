@@ -171,3 +171,13 @@
 - [ISSUE-0245 额度与手机停止夹具以短轮询误判任务状态](issues/ISSUE-0245-offline-approval-fixture-timing.md)
 - [ISSUE-0246 退出时等待文件已阅查询](issues/ISSUE-0246-http-read-shutdown.md)
 - [ISSUE-0247 验收脚本退出后释放临时 Edge](issues/ISSUE-0247-edge-acceptance-process-leak.md)
+
+### 2026-12-07 岗位请示与原任务续办问题单
+
+- [ISSUE-0248 排队与收尾凭据](issues/ISSUE-0248-room-attempt-settlement.md)
+- [ISSUE-0249 排队岗位改权会关闭兄弟岗位的请示](issues/ISSUE-0249-room-queued-sibling.md)
+- [ISSUE-0250 已收尾的续办会因读取材料失败而重新使用旧尝试](issues/ISSUE-0250-room-settled-retry.md)
+- [ISSUE-0251 重启恢复首条拆单时遗漏后台额度](issues/ISSUE-0251-room-restored-budget.md)
+- [ISSUE-0252 删除已交付岗位会阻断其他岗位续办](issues/ISSUE-0252-room-deleted-sibling.md)
+- [ISSUE-0253 共享答复可能包含只在子任务出现的私有值](issues/ISSUE-0253-room-answer-redaction.md)
+- [ISSUE-0254 回包丢失后读取旧回执依赖历史材料](issues/ISSUE-0254-room-lost-answer-receipt.md)

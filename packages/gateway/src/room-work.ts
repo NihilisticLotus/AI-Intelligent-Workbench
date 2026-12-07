@@ -59,6 +59,7 @@ export class RoomLedger {
   checkAccess(taskId:string){
     const current=this.s.tasks.get(taskId);
     if(current.workspace?.state!=='ready' || ['discarded','merged'].includes(current.status))throw Errors.invalidState('请核对岗位的工作副本');
+    if(current.agent==='independent')this.s.independentRuntime.assertReady(taskId);
     const ancestors=this.db.all<{roleId:string}>('WITH RECURSIVE chain(id) AS (SELECT ? UNION SELECT l.parent_id FROM task_links l JOIN chain ON l.task_id=chain.id) SELECT t.role_id AS roleId FROM tasks t JOIN chain ON t.id=chain.id',taskId);
     const tools=this.s.mcp.taskConnections(taskId,current.agent).servers;
     const skills=this.s.skills.taskSkills(taskId,current.agent).skills;
@@ -77,11 +78,13 @@ export class RoomLedger {
       this.changed();
     });
   }
-  block(id:string,reason:string){
-    this.db.tx(()=>{
-      this.db.run("UPDATE room_attempts SET state='blocked',reason=?,revision=revision+1 WHERE id=?",reason,id);
+  blockIfReady(id:string,reason:string){
+    return this.db.tx(()=>{
+      const updated=this.db.run("UPDATE room_attempts SET state='blocked',reason=?,revision=revision+1 WHERE id=? AND state='ready'",reason,id);
+      if(!updated.changes)return false;
       this.pause(reason);
       this.changed();
+      return true;
     });
   }
   failSettled(id:string){
@@ -133,16 +136,21 @@ export class RoomLedger {
     const stalled=this.db.get<{stalled:number}>('SELECT stalled FROM team_rounds WHERE round_id=?',this.roundId)!.stalled;
     if(stalled>=2)throw Errors.invalidState('连续两次没有新进展，请制作人调整任务');
   }
+  private priorReceipt(device:string,requestId:string,signature:string){
+    const owner=this.owner();
+    if(!this.db.get('SELECT 1 FROM devices WHERE id=? AND revoked=0',device))throw Errors.forbidden('设备已撤销');
+    const prior=this.db.get<{signature:string;result:string}>('SELECT signature,result FROM room_work_receipts WHERE round_id=? AND device_id=? AND request_id=?',this.roundId,device,requestId);
+    if(prior){
+      if(prior.signature!==signature)throw Errors.conflict('该请求已使用不同参数提交');
+      return RoomReceipt.parse(JSON.parse(prior.result));
+    }
+    if(!owner.open||owner.stopping)throw Errors.conflict('本轮已经关闭或正在停止');
+    return null;
+  }
   private receive(device:string,requestId:string,signature:string,action:()=>{attemptId:string;answer?:string}){
     return this.db.tx(()=>{
-      const owner=this.owner();
-      if(!this.db.get('SELECT 1 FROM devices WHERE id=? AND revoked=0',device))throw Errors.forbidden('设备已撤销');
-      const prior=this.db.get<{signature:string;result:string}>('SELECT signature,result FROM room_work_receipts WHERE round_id=? AND device_id=? AND request_id=?',this.roundId,device,requestId);
-      if(prior){
-        if(prior.signature!==signature)throw Errors.conflict('该请求已使用不同参数提交');
-        return RoomReceipt.parse(JSON.parse(prior.result));
-      }
-      if(!owner.open||owner.stopping)throw Errors.conflict('本轮已经关闭或正在停止');
+      const prior=this.priorReceipt(device,requestId,signature);
+      if(prior)return prior;
       const result=RoomReceipt.parse({requestId,...action()});
       this.db.run('INSERT INTO room_work_receipts VALUES(?,?,?,?,?)',this.roundId,device,requestId,signature,JSON.stringify(result));
       const remaining=this.db.get<{note:string}>(`SELECT '岗位需要制作人决定：'||q.text AS note FROM room_questions q
@@ -156,18 +164,25 @@ export class RoomLedger {
     });
   }
   async answer(id:string,body:AnswerQuestion,device:string){
-    this.owner();
-    const clean=await this.s.longMemory.historyCleaner(this.roomId);
-    const text=body.text?hidePaths(await clean(body.text)):null;
-    return this.receive(device,body.requestId,digest(JSON.stringify([id,body.revision,body.text,body.optionId])),()=>{
-      const q=this.db.get<{state:string;revision:number;options:string;attempt_id:string}>('SELECT q.* FROM room_questions q JOIN room_attempts a ON q.attempt_id=a.id WHERE q.id=? AND a.round_id=?',id,this.roundId);
-      if(!q)throw Errors.notFound('找不到本轮的请示');
-      if(q.revision!==body.revision||q.state!=='pending')throw Errors.conflict('本问题已处理，请查看生效答复');
-      const options=JSON.parse(q.options) as Question['options'];
-      const answer=body.optionId?options.find(o=>o.id===body.optionId)?.label:text;
-      if(!answer || (options.length&&!body.optionId))throw Errors.badRequest('请提交本问题提供的选项或答复');
+    const signature=digest(JSON.stringify([id,body.revision,body.text,body.optionId]));
+    const prior=this.priorReceipt(device,body.requestId,signature);
+    if(prior)return prior;
+    const q=this.db.get<{state:string;revision:number;options:string;attempt_id:string;task_id:string}>(
+      'SELECT q.*,a.task_id FROM room_questions q JOIN room_attempts a ON q.attempt_id=a.id WHERE q.id=? AND a.round_id=?',id,this.roundId);
+    if(!q)throw Errors.notFound('找不到本轮的请示');
+    if(q.revision!==body.revision||q.state!=='pending')throw Errors.conflict('本问题已处理，请查看生效答复');
+    const options=JSON.parse(q.options) as Question['options'];
+    let value=body.optionId?options.find(o=>o.id===body.optionId)?.label:body.text;
+    if(!value || (options.length&&!body.optionId))throw Errors.badRequest('请提交本问题提供的选项或答复');
+    for(const taskId of new Set([this.roomId,q.task_id])){
+      const clean=await this.s.longMemory.historyCleaner(taskId);
+      value=await clean(value);
+    }
+    const answer=hidePaths(value);
+    return this.receive(device,body.requestId,signature,()=>{
+      const updated=this.db.run("UPDATE room_questions SET state='answered',answer=?,revision=revision+1 WHERE id=? AND state='pending' AND revision=?",answer,id,body.revision);
+      if(!updated.changes)throw Errors.conflict('本问题已处理，请查看生效答复');
       const a=this.read(q.attempt_id);
-      this.db.run("UPDATE room_questions SET state='answered',answer=?,revision=revision+1 WHERE id=?",answer,id);
       return {attemptId:this.insert(a.taskId,a.roleId,a.stage,a.id),answer};
     });
   }

@@ -71,3 +71,9 @@
 [离线回归](../../packages/gateway/test/room-deliveries.test.ts) · [桌面与配对 Edge 操作](../../scripts/dev/room-deliveries-check.mts) · [桌面换版截图](assets/step-2.8b/review-version-changed.png)
 
 真实 Edge 重跑三组剧本。换版轮共五次团队调用，QA 调用一次。只读打开该次 SQLite，确认一份消费回执含两份版本及 6 帧摘录，三轮均已完成，完整性检查为 `ok`，外键检查为空。原有 2.8a 剧本的两份答复回执和额度恢复也通过。既有讨论室记录 115 个事件，长会话从 360 条样例中首载 96 条，讨论室可从 8 轮展开到 16 轮。配对端使用同机独立的 390px Edge 会话。
+
+### 复审门禁
+
+修复范围为 `dda7250..a0ca656`。四个工作区的 `npm run typecheck` 通过；`npm run build` 成功，Vite 保留主 JS 大于 500 kB 的提示。交付专项 20 项全部通过，比初验新增 7 项，并补强排队状态和旧库恢复断言。
+
+`npm test` 完整运行后退出码为 0，共 154 个测试文件、1,566 项通过。适配器 121 项、Gateway 1,119 项、协议 82 项、网页 244 项。另有 1 个文件的 5 项真实 Agent 冒烟按离线配置跳过。

@@ -18,3 +18,4 @@
 ## 验证与时间线
 
 - 2026-12-07 在功能提交 `dcb9aff` 的实现上复现，修复后用真实 Gateway、临时数据库和离线 Agent 回归。核对 HTTP 回执、SQLite 回执与问题清单，三处都保留业务决定，均未出现合成私有值。 [定向用例](../../packages/gateway/test/room-continuation.test.ts)
+- 2026-12-07 修复、回归及验收证据已提交于 `a30cfb9`。

@@ -6,8 +6,8 @@
 
 | 文档 | 说明 |
 |---|---|
-| [design/design.md](design/design.md) | 架构设计 v0.4.84：安全回收、任务历史分页与审批重连；按轮保存改动摘要与受限配表读取；讨论室委派、权限继承与侧聊隔离；岗位、冻结记忆、受控技能提炼与团队模板；1.7 手机真机闭环及远程拒绝文案/副本报错分类修复；第二阶段 2.4 能力中心（下）技能库；2.3 / 2.3-R MCP 工具管家；2.2 监控告警与花费上限阀门；2.1 网络安全基线与防注入围栏 |
-| [design/ui-design.md](design/ui-design.md) | 界面设计 v0.3.65：项目切换、逐项回收与阅读位置恢复；最近完成轮、累计改动与配表预览；讨论室、子岗位请示与侧聊草稿；岗位抽屉、记忆面板、技能草稿审核与团队预览；项目设置与工作区远程拒绝就近红框与浮窗提示；能力中心 MCP 与技能包双标签及任务右侧连接开关；2.2 监控页；2.1 安全防护状态卡片 |
+| [design/design.md](design/design.md) | 架构设计 v0.4.85。§26.7 是团队任务、请示、尝试与版本化交付的实施设计。现有架构覆盖副本与审阅、岗位权限、记忆、能力中心、自动化、监控与设备安全。 |
+| [design/ui-design.md](design/ui-design.md) | 界面设计 v0.3.66。§5.15 补充团队请示、双端答复和交付清单的操作设计。其余章节涵盖任务、配表审阅、项目切换、岗位、自动化、能力中心及监控。 |
 | [prototype/index.html](prototype/index.html) | 可点击原型（双击打开）：工作台、看板、Agent、资产、生成、自动化、监控、能力 |
 
 ## 调研
@@ -27,6 +27,7 @@
 | [research/hermes-agent.md](research/hermes-agent.md) | 2026-11-29 | NousResearch/hermes-agent 只读调研与双轨集成规划：有界双层记忆与冻结快照、跨会话 SQLite FTS5 回查、双触发受控技能自进化闭环及可选 `hermes acp` 适配器边界 |
 | [research/reme.md](research/reme.md) | 2026-11-29 | AgentScope ReMe（Remember Me, Refine Me）只读调研与融合规划：`[[双链]]` 1 跳联想与可读镜像、四分类记忆（含踩坑与工具备忘）、压缩/交接前记忆抢救、效用瘦身及 2.7 每日复盘模板 |
 | [research/orca.md](research/orca.md) | 2026-12-01 | stablyai/orca（固定提交 `95a979a34d0d65be4a8237f9f090f337cf2bf886`，MIT）第一批与二轮（`0a79abaa`）源码对照、增量和排期：Diff 行级评审回传、多工作树看板增强、「待你决定」提醒聚合及后续批次排期 |
+| [research/orca-agent-teams.md](research/orca-agent-teams.md) | 2026-12-07 | Orca 团队编排与 Claude 原生队友的源码对照。含能力吸收表、当前调度与待办缺口、2.8 至 2.9 的采用顺序和验收依据。 |
 | [research/t3code.md](research/t3code.md) | 2026-12-01 | T3 Code 与 Orca 对照：按轮审阅、CSV/TSV 配表、长会话恢复、触发回执、构建简报和预览证据归属；对应第二阶段 §9.3 |
 
 ## 计划
@@ -34,7 +35,7 @@
 | 文档 | 说明 |
 |---|---|
 | [plans/phase-1.md](plans/phase-1.md) | 第一阶段：本机浏览器版，8 步（1.1～1.8 含 1.7 手机真机验收已全部完成收口）；第 2 节是接口规则 |
-| [plans/phase-2.md](plans/phase-2.md) | 第二阶段：2.1～2.4 已完成并通过独立复审。2.5 轨道 A 已完成离线、浏览器验收与独立复审，涵盖常驻岗位、四分类长期记忆、技能提案和团队模板。2.6 提供讨论室、受控委派与侧边聊天。第 8 节保留 Hermes Agent 与 AgentScope ReMe 调研蓝图。 |
+| [plans/phase-2.md](plans/phase-2.md) | 2.1～2.7 已交付。§8 为岗位与记忆蓝图，§9 记录 Orca、T3 Code 已吸收能力及后续排期，§10 是下一步团队请示续办、依赖交付与 2.8 简报的实施顺序和分批验收。 |
 
 ## 过程记录
 

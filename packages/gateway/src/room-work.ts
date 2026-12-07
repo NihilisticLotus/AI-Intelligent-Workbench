@@ -16,7 +16,7 @@ export class RoomLedger {
   private listeners=new Set<()=>void>();
   readonly deliveries:DeliveryLedger;
   constructor(private s:Services,readonly roomId:string,readonly roundId:string){
-    this.deliveries=new DeliveryLedger(s,roomId,roundId,id=>this.checkRoleAccess(id),()=>this.changed());
+    this.deliveries=new DeliveryLedger(s,roomId,roundId,(id,history)=>this.checkRoleAccess(id,history),()=>this.changed());
   }
   private get db(){return this.s.db;}
   wake(){for(const resolve of this.listeners)resolve();this.listeners.clear();}
@@ -65,9 +65,9 @@ export class RoomLedger {
     this.checkRoleAccess(taskId);
     if(this.s.tasks.get(taskId).agent==='independent')this.s.independentRuntime.assertReady(taskId);
   }
-  private checkRoleAccess(taskId:string){
+  private checkRoleAccess(taskId:string,history=false){
     const current=this.s.tasks.get(taskId);
-    if(current.workspace?.state!=='ready' || ['discarded','merged'].includes(current.status))throw Errors.invalidState('请核对岗位的工作副本');
+    if(!history && (current.workspace?.state!=='ready' || ['discarded','merged'].includes(current.status)))throw Errors.invalidState('请核对岗位的工作副本');
     const ancestors=this.db.all<{roleId:string}>('WITH RECURSIVE chain(id) AS (SELECT ? UNION SELECT l.parent_id FROM task_links l JOIN chain ON l.task_id=chain.id) SELECT t.role_id AS roleId FROM tasks t JOIN chain ON t.id=chain.id',taskId);
     const tools=this.s.mcp.taskConnections(taskId,current.agent).servers;
     const skills=this.s.skills.taskSkills(taskId,current.agent).skills;

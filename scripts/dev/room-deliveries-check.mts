@@ -91,6 +91,11 @@ export async function verifyDeliveries(t:TestGw,token:string,projectId:string,pc
     await until(()=>phone.read('location.hash==='+JSON.stringify('#/t/'+producer.task_id)),'进入数值来源任务');
     const persisted=s.db.get<{n:number}>('SELECT count(*) AS n FROM room_inputs i JOIN room_attempts a ON a.id=i.attempt_id JOIN room_rounds r ON r.id=a.round_id WHERE r.room_id=?',room)!.n;
     assert.equal(persisted,1);assert.equal(calls.length,5);
-    console.log('ROOM_DELIVERIES_OK',JSON.stringify({calls:calls.length,qaCalls:qa.length,inputs:2,oldFrames:6,currentFrames:7}));
+    assert.equal((await t.api('POST','/tasks/'+producer.task_id+'/discard',{token})).status,200);
+    await pc.press('刷新依据');
+    await pc.check(card('QA')+"?.innerText.includes('当前无法打开这份原始材料')");
+    await pc.check(card('QA')+"?.innerText.includes('当时的结论')");
+    await pc.check("!("+card('QA')+"?.innerText.includes('dodge,6'))");
+    console.log('ROOM_DELIVERIES_OK',JSON.stringify({calls:calls.length,qaCalls:qa.length,inputs:2,oldFrames:6,currentFrames:7,recycledConclusion:true}));
   }finally{program.open();runQA.open();s.tasks.roomTurn=turn;s.agentSvc.acquire=acquire;adapter.spawn=spawn;}
 }

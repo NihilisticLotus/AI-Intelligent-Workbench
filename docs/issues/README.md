@@ -262,3 +262,4 @@
 | [ISSUE-0254](ISSUE-0254-room-lost-answer-receipt.md) | 回包丢失后读取旧回执依赖历史材料 | fixed | 独立复审 | 2026-12-07 | 2026-12-07 |
 | [ISSUE-0255](ISSUE-0255-room-version-selection-in-flight.md) | 选版尚在保存时可以提前续办 | fixed | 浏览器验收 | 2026-12-07 | 2026-12-07 |
 | [ISSUE-0256](ISSUE-0256-room-review-original-conclusion.md) | 依据更新后需保留当时的 QA 结论 | fixed | 交付验收 | 2026-12-07 | 2026-12-07 |
+| [ISSUE-0257](ISSUE-0257-room-recycled-evidence.md) | 来源副本回收后仍需提供已核对的原结论 | fixed | 交付验收 | 2026-12-07 | 2026-12-07 |

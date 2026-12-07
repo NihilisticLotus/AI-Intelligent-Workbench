@@ -53,7 +53,7 @@ export function namedBatch(orders:Order[],members:readonly string[],lead:string)
 }
 
 export class DeliveryLedger {
-  constructor(private s:Services,private root:string,private round:string,private checkSource:(task:string)=>void,private changed:()=>void){}
+  constructor(private s:Services,private root:string,private round:string,private checkSource:(task:string,history?:boolean)=>void,private changed:()=>void){}
   private get db(){return this.s.db;}
   private jobs(){
     return this.db.all<Job>('SELECT '+fields+' FROM room_jobs WHERE round_id=? ORDER BY rowid',this.round);
@@ -82,10 +82,16 @@ export class DeliveryLedger {
     const jobs=this.jobs();
     return dependencies(job).some(key=>!jobs.find(j=>j.key===key)?.attemptId);
   }
-  private async material(job:Job,summary?:string):Promise<Material>{
+  private async material(job:Job,summary?:string,history?:Job[]):Promise<Material>{
     if(!job.taskId || (!job.attemptId && summary===undefined))return missing('等待岗位交付');
     try{
-      this.checkSource(job.taskId);
+      this.checkSource(job.taskId,!!history);
+      const readers=new Set([job.taskId,this.root]);
+      for(const source of history??[]){
+        if(!source.taskId)return missing('缺少历史材料的来源任务');
+        this.checkSource(source.taskId,true);
+        readers.add(source.taskId);
+      }
       let evidence:string,identity:string;
       if(job.file){
         const diff=await this.s.tasks.workspaceOperation(job.taskId,m=>m.fileDiff(job.taskId!,job.file!,true));
@@ -101,14 +107,14 @@ export class DeliveryLedger {
         }
         evidence=summary;identity='summary';
       }
-      for(const task of [job.taskId,this.root]){
+      for(const task of readers){
         const clean=await this.s.longMemory.historyCleaner(task);
         if(job.file && await clean(job.file)!==job.file)return missing('文件名无法安全引用');
         evidence=hidePaths(await clean(evidence));
       }
       const preview=clipBytes(evidence.trim(),4000);
       if(!preview || /\*\*\*|（已隐藏路径）/.test(preview))return missing('材料脱敏后无法核对');
-      this.checkSource(job.taskId);
+      this.checkSource(job.taskId,!!history);
       return {version:fingerprint(JSON.stringify([kind(job.file),job.file,identity,preview])),preview,reason:''};
     }catch{return missing('材料不可读，请核对来源权限和工作副本');}
   }
@@ -163,6 +169,12 @@ export class DeliveryLedger {
   async snapshot(){
     this.owner();
     const jobs=this.jobs(),materials=new Map<string,Material>();
+    const byKey=new Map(jobs.map(job=>[job.key,job]));
+    // 同一根拆单最多六项且已验无环。历史结论沿全部前置复查授权，包括间接来源。
+    function lineage(job:Job):Job[]{
+      return [job,...dependencies(job).flatMap(key=>lineage(byKey.get(key)!))];
+    }
+    const origins=new Map(jobs.map(job=>[job.key,[...new Set(lineage(job))]]));
     for(const job of jobs)await this.available(job,jobs,materials);
     const rows=await Promise.all(jobs.map(async job=>{
       const material=materials.get(job.key)!;
@@ -178,24 +190,29 @@ export class DeliveryLedger {
         if(safe===item.text)excerpts.push(item);
       }
       const reviewed=!!job.attemptId&&inputs.length>0;
-      const readable=reviewed&&inputs.every(i=>materials.get(i.key)?.version);
-      const conclusion=readable?(await this.material({...job,file:null})).preview:'';
+      const conclusion=reviewed?(await this.material({...job,file:null},undefined,origins.get(job.key))).preview:'';
       return {key:job.key,title:job.title,roleId:job.roleId,needs:dependencies(job),taskId:job.taskId,attemptId:job.attemptId,
         kind:kind(job.file),file:material.version?job.file:null,version:job.version,current:material.version,preview:material.preview,reason:material.reason,inputs,
         excerpts,reviewed,conclusion,outdated:inputs.some(i=>materials.get(i.key)?.version!==i.version)};
     }));
     // 各岗位的文件异步核对；返回前再核查本批所有来源，防止晚到的停用仍显示旧摘录。
-    const withheld=new Set<string>();
+    const withheld=new Set<string>(),revoked=new Set<string>();
     for(const job of rows){
-      if(!job.taskId)continue;
+      if(!job.taskId){withheld.add(job.key);revoked.add(job.key);continue;}
       try{this.checkSource(job.taskId);}catch{
-        withheld.add(job.key);job.current=null;job.preview='';job.file=null;job.reason='来源权限或副本已变化';
+        withheld.add(job.key);
+        try{this.checkSource(job.taskId,true);}catch{revoked.add(job.key);}
       }
     }
+    const affected=(key:string,keys:Set<string>)=>origins.get(key)!.some(source=>keys.has(source.key));
     for(const job of rows){
-      job.excerpts=job.excerpts.filter(item=>!withheld.has(item.key));
-      if(withheld.has(job.key))job.conclusion='';
-      if(job.inputs.some(item=>withheld.has(item.key))){job.outdated=true;job.conclusion='';}
+      if(!job.taskId)continue;
+      if(affected(job.key,withheld)){
+        job.current=null;job.preview='';job.file=null;job.reason='来源权限或副本已变化';
+      }
+      if(affected(job.key,revoked))job.conclusion='';
+      job.excerpts=revoked.has(job.key)?[]:job.excerpts.filter(item=>!affected(item.key,withheld));
+      if(job.inputs.some(item=>affected(item.key,withheld)))job.outdated=true;
     }
     return RoomDeliveries.parse({jobs:rows});
   }

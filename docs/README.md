@@ -35,7 +35,7 @@
 | 文档 | 说明 |
 |---|---|
 | [plans/phase-1.md](plans/phase-1.md) | 第一阶段：本机浏览器版，8 步（1.1～1.8 含 1.7 手机真机验收已全部完成收口）；第 2 节是接口规则 |
-| [plans/phase-2.md](plans/phase-2.md) | 2.1～2.7 及 2.8a、2.8b 已交付。§8 为岗位与记忆蓝图，§9 记录 Orca、T3 Code 已吸收能力及后续排期，§10 记录岗位答复验收，以及后续依赖交付和简报的完成标准。 |
+| [plans/phase-2.md](plans/phase-2.md) | 2.1～2.7 及 2.8a、2.8b 已交付。§8 为岗位与记忆蓝图，§9 记录 Orca、T3 Code 已吸收能力及后续排期，§10 记录岗位答复、依赖交付的验收，以及 2.8c 离桌简报的完成标准。 |
 
 ## 过程记录
 
@@ -184,3 +184,4 @@
 - [ISSUE-0254 回包丢失后读取旧回执依赖历史材料](issues/ISSUE-0254-room-lost-answer-receipt.md)
 - [ISSUE-0255 选版与续办提交顺序](issues/ISSUE-0255-room-version-selection-in-flight.md)
 - [ISSUE-0256 依据更新后保留原结论](issues/ISSUE-0256-room-review-original-conclusion.md)
+- [ISSUE-0257 回收来源副本后的历史结论](issues/ISSUE-0257-room-recycled-evidence.md)

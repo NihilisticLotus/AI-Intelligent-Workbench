@@ -121,6 +121,25 @@ it('一支交付一支请示后重启，只消费新尝试，迟到的旧报告�
   }finally{await gw.stop();gw=original;}
 },45000);
 
+it('回收来源副本后保留原结论，撤销来源权限后只保留实收指纹',async()=>{
+  const {route,state}=await start(orders());
+  await vi.waitFor(async()=>expect((await api('GET',route+'/work')).json.open).toBe(false),{timeout:20000});
+  const jobs=(await state()).jobs,balance=jobs.find((j:{key:string})=>j.key==='balance');
+  const before=jobs.find((j:{key:string})=>j.key==='qa');
+  expect(before.conclusion).toBe('两份材料一致');
+  expect((await api('POST','/tasks/'+balance.taskId+'/discard')).status).toBe(200);
+  const qa=async()=>(await state()).jobs.find((j:{key:string})=>j.key==='qa');
+  const retired=await qa();
+  expect(retired.inputs).toEqual(before.inputs);expect(retired.outdated).toBe(true);
+  expect(retired.excerpts.map((entry:{key:string})=>entry.key)).toEqual(['code']);
+  expect(retired.conclusion).toBe(before.conclusion);
+  const role=getRole(gw.gw.services.db,balance.roleId);
+  saveRole(gw.gw.services.db,{...role,enabled:false},role.id);
+  const revoked=await qa();
+  expect(revoked.inputs).toEqual(before.inputs);expect(revoked.conclusion).toBe('');
+  expect(revoked.excerpts.map((entry:{key:string})=>entry.key)).toEqual(['code']);
+},35000);
+
 it.each(['自依赖','间接环','跨轮标识','同标识冲突'])('整批拒绝%s，保留零条子任务和模型调用',async problem=>{
   const batch=orders();
   if(problem==='自依赖')batch[1]!.needs=['code'];

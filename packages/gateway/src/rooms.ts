@@ -8,6 +8,7 @@ import { AppError, Errors, newId } from './util';
 import { wrapProvenance } from './security/provenance';
 import { RoomLedger, digest } from './room-work';
 import { hidePaths } from './long-memory';
+import { namedBatch } from './room-deliveries';
 
 type Round = Room['rounds'][number];
 type Post = Round['posts'][number];
@@ -156,6 +157,7 @@ class RoomRound {
         }
       }
       if(a.state==='ready'){
+
         try{
           ledger.checkAccess(taskId);
           const reply=await this.invoke(taskId,roleId,topic,stage,mayDelegate,a);
@@ -186,18 +188,29 @@ class RoomRound {
       return [{...member,persona:role.persona.slice(0,500),agent:role.agent,model:role.independent?.selection.modelId??role.model,
         maxRequests:role.independent?.requestBudget.maxRequests,enabled:role.enabled}];
     }) : this.room.members;
-    const context={stage,roleId,topic:prompt,previous:JSON.stringify(prior).slice(0,8000),members,mayDelegate};
+    const job=this.ledger?.deliveries.job(taskId);
+    const reading=job && JSON.parse(job.needs).length>0;
+    const context={stage,roleId,topic:prompt,previous:job?'':JSON.stringify(prior).slice(0,8000),members,mayDelegate};
     const instruction='按岗位职责回答。只返回 JSON，summary 写结论，progress 表示是否取得新进展。需要制作人决定时把问题写入 question。'
       +(mayDelegate?'确需拆单时用 delegates 数组，每项含 roleId 与 prompt，可设 parallel 为 true。':'本次仅发言，不可转派。');
     const after=this.s.events.lastSeq();
-    const content=instruction+(attempt?' 可给问题附 options 字符串数组供制作人选择。':'')+'\n协作输入 '+JSON.stringify(context);
+    const batchHelp=stage==='拆单'&&attempt?' 若工作有前置，给同批每项唯一 workKey（字母开头），needs 列出同批前置 workKey，file 可指定该岗位允许交付的相对文件名，省略时只交付结论。由 Gateway 核验版本后交给下游。':'';
+    const content=instruction+batchHelp+(reading?' 仅核对收到的材料，在 summary 记录结论。':'')+(attempt?' 可给问题附 options 字符串数组供制作人选择。':'')+'\n协作输入 '+JSON.stringify(context);
     const input=wrapProvenance('delegated','讨论室调度',content);
     const resumed=attempt && (attempt.previousId!==null || attempt.revision>1);
     const automatic=this.restored || !!resumed || stage==='汇总' || this.posts.length>0;
+    const selected=reading?await this.ledger!.deliveries.prepare(job):null;
+    this.check();
     await this.s.tasks.roomTurn(taskId,input,automatic,
       attempt ? {
-        check:()=>this.ledger!.checkAccess(taskId),
-        claim:()=>this.ledger!.claim(attempt,input),
+        check:()=>{this.check();this.ledger!.checkAccess(taskId);},
+        ...(selected && job?{verifyInputs:async()=>{
+          const verified=await this.ledger!.deliveries.prepare(job);
+          if(JSON.stringify(verified.inputs)!==JSON.stringify(selected.inputs))throw Errors.conflict('依据在排队期间变化，请重新核对');
+          this.check();
+          return wrapProvenance('external_data','指定版本的岗位交付',JSON.stringify(verified.contents));
+        }}:{}),
+        claim:actual=>this.ledger!.claim(attempt,actual,selected?.contents),
         settled:()=>{this.s.db.run("UPDATE room_attempts SET settled=1 WHERE id=? AND state='running'",attempt.id);},
       } : undefined);
     this.check();
@@ -206,7 +219,10 @@ class RoomRound {
     const paths=new Set([...changes.files.map(f=>f.path),...taskFiles(this.s.db,taskId).map(f=>f.path)]);
     const clean=await this.s.longMemory.historyCleaner(taskId);
     const files=await Promise.all([...paths].slice(0,100).map(path=>clean(path)));
-    for (const order of reply.delegates) order.prompt=await clean(order.prompt);
+    for (const order of reply.delegates){
+      order.prompt=await clean(order.prompt);
+      if(order.file && await clean(order.file)!==order.file)throw Errors.invalidState('交付文件名无法安全引用');
+    }
     const summaryText=reply.summary ? await clean(reply.summary) : '';
     const questionText=reply.question ? await clean(reply.question) : '';
     const result=questionText && summaryText && questionText!==summaryText
@@ -226,7 +242,9 @@ class RoomRound {
       if(!questionText && reply.delegates.length && !mayDelegate)throw Errors.invalidState('本轮没有开放继续委派，已停止');
       const key=normalize(result+' '+files.join(' '));
       const progress=stage==='讨论' && mayDelegate && !questionText ? (reply.progress&&key?digest(key):null):undefined;
-      this.ledger.complete(attempt,reply,savePost,roleName,progress);
+      const output=job?await this.ledger.deliveries.output(taskId,reply):null;
+      this.check();
+      this.ledger.complete(attempt,reply,savePost,roleName,progress,output);
       return reply;
     }else savePost();
     if (questionText) {
@@ -263,7 +281,7 @@ class RoomRound {
     const constrain=(role:Role):Role=>{
       const tools=this.s.mcp.taskConnections(parentId,parent.agent).servers.filter(v=>v.activeForTask);
       const skills=this.s.skills.taskSkills(parentId,parent.agent).skills.filter(v=>v.activeForTask);
-      return {...role,permission:parent.permission==='readonly'||role.permission==='readonly'?'readonly':'ask',
+      return {...role,permission:order.needs?.length||parent.permission==='readonly'||role.permission==='readonly'?'readonly':'ask',
         serverIds:role.serverIds.filter(id=>tools.some(s=>s.id===id)),skillIds:role.skillIds.filter(id=>skills.some(s=>s.id===id))};
     };
     const child=existing?this.s.tasks.get(existing.task_id):await this.s.tasks.create(CreateTaskBody.parse({projectId:parent.projectId,roleId:order.roleId,title:order.prompt.slice(0,100),prompt:order.prompt,source:'delegated',deferPrompt:true}),{
@@ -272,11 +290,16 @@ class RoomRound {
         if(this.ledger && this.s.db.get<{n:number}>('SELECT count(*) AS n FROM task_links WHERE round_id=?',this.id)!.n>=6)
           throw Errors.invalidState('本轮已达到六次委派上限，请制作人确认下一步');
         this.s.db.run('INSERT INTO task_links(task_id,parent_id,round_id,role_id,request_key) VALUES(?,?,?,?,?)',id,parentId,this.id,order.roleId,requestKey);
+        if(order.workKey)this.ledger!.deliveries.bind(order.workKey,id);
         this.tasks.add(id);
       },
     });
     this.check();
     if (child.workspace?.state!=='ready' || !['worktree','copy'].includes(child.workspace.kind)) throw Errors.invalidState('子任务工作副本尚未就绪');
+    if(order.needs?.length && this.ledger){
+      const job=this.ledger.deliveries.job(child.id)!;
+      while(this.ledger.deliveries.waiting(job)){this.check();await this.ledger.wait();}
+    }
     const result=await this.speak(child.id,order.roleId,order.prompt,'讨论',allowSplit);
     if (result.delegates.length) {
       await this.dispatch(child.id,[...path,order.roleId],result);
@@ -285,13 +308,19 @@ class RoomRound {
     }
   }
   private async dispatch(parentId:string,path:string[],reply:RoomReply) {
-    const run=(o:Order)=>this.delegate(parentId,path,o,true,reply.delegates.indexOf(o));
-    if (!reply.parallel) { for (const o of reply.delegates) await run(o); return; }
+    const named=namedBatch(reply.delegates,this.room.members.map(m=>m.id),this.room.leadId);
+    if(named){
+      if(!this.ledger || parentId!==this.room.taskId)throw Errors.invalidState('具名拆单只能由本轮主理人发起');
+      this.ledger.deliveries.register(named);
+    }
+    const orders=named??reply.delegates;
+    const run=(o:Order)=>this.delegate(parentId,path,o,!named,orders.indexOf(o));
+    if (!reply.parallel) { for (const o of orders) await run(o); return; }
     // 并行拆单前先按与串行一致的规则去重与切齐 6 次上限，避免批次内重复或超限项抢先中断首个合法子任务。
     const seenInBatch=new Set<string>();
     const unique:Order[]=[];
     const duplicates:Order[]=[];
-    for (const order of reply.delegates) {
+    for (const order of orders) {
       const key=order.roleId+'\n'+normalize(order.prompt);
       if (this.requests.has(key) || seenInBatch.has(key)) { duplicates.push(order); continue; }
       seenInBatch.add(key);

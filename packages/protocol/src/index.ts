@@ -654,6 +654,7 @@ export const FeatureKey = {
   TaskMemory: 'context.task_memory',
   Lan: 'access.lan',                 // 1.5 起
   RoomWork: 'rooms.work',
+  RoomDeliveries: 'rooms.deliveries',
   SideChat: 'chat.side',             // 第 2.6 步侧聊抽屉与选中文字入口
   // 后续阶段的页面入口（侧栏按这些开关显示）；1.1 全部未开启
   PageAssets: 'pages.assets',

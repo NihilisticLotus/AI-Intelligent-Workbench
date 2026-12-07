@@ -4,6 +4,7 @@ import type { Services } from './services';
 import { Errors, newId } from './util';
 import { getRole } from './roles';
 import { hidePaths } from './long-memory';
+import { DeliveryLedger } from './room-deliveries';
 
 export const digest = (text:string) => createHash('sha256').update(text).digest('hex');
 type Attempt = RoomWork['attempts'][number];
@@ -13,7 +14,10 @@ const questionFields='q.id,a.task_id AS taskId,a.role_id AS roleId,a.id AS attem
 
 export class RoomLedger {
   private listeners=new Set<()=>void>();
-  constructor(private s:Services,readonly roomId:string,readonly roundId:string){}
+  readonly deliveries:DeliveryLedger;
+  constructor(private s:Services,readonly roomId:string,readonly roundId:string){
+    this.deliveries=new DeliveryLedger(s,roomId,roundId,id=>this.checkRoleAccess(id),()=>this.changed());
+  }
   private get db(){return this.s.db;}
   wake(){for(const resolve of this.listeners)resolve();this.listeners.clear();}
   wait(){return new Promise<void>(resolve=>this.listeners.add(resolve));}
@@ -39,7 +43,8 @@ export class RoomLedger {
     const before=page.length>8?page[7]!.seq:null;
     const pinned=this.db.all<QuestionRow>(sql+" AND (q.state='pending' OR q.id=?) ORDER BY q.rowid",this.roundId,query.questionId??null);
     const questions=new Map([...pinned,...page.slice(0,8)].map(q=>[q.id,q]));
-    return RoomWork.parse({open:!!owner.open,stopping:!!owner.open&&!!owner.stopping,before,attempts,questions:[...questions.values()].map(q=>({...q,options:JSON.parse(q.options)}))});
+    const hasDeliveries=!!this.db.get('SELECT 1 FROM room_jobs WHERE round_id=? LIMIT 1',this.roundId);
+    return RoomWork.parse({open:!!owner.open,stopping:!!owner.open&&!!owner.stopping,before,attempts,...(hasDeliveries?{hasDeliveries}:{}),questions:[...questions.values()].map(q=>({...q,options:JSON.parse(q.options)}))});
   }
   private insert(taskId:string,roleId:string,stage:string,previousId:string|null){
     const id=newId('attempt');
@@ -57,9 +62,12 @@ export class RoomLedger {
     return this.db.get<{id:string;answer:string|null;text:string|null}>('SELECT a.id,q.answer,q.text FROM room_attempts a LEFT JOIN room_questions q ON q.attempt_id=a.previous_id WHERE a.previous_id=?',id);
   }
   checkAccess(taskId:string){
+    this.checkRoleAccess(taskId);
+    if(this.s.tasks.get(taskId).agent==='independent')this.s.independentRuntime.assertReady(taskId);
+  }
+  private checkRoleAccess(taskId:string){
     const current=this.s.tasks.get(taskId);
     if(current.workspace?.state!=='ready' || ['discarded','merged'].includes(current.status))throw Errors.invalidState('请核对岗位的工作副本');
-    if(current.agent==='independent')this.s.independentRuntime.assertReady(taskId);
     const ancestors=this.db.all<{roleId:string}>('WITH RECURSIVE chain(id) AS (SELECT ? UNION SELECT l.parent_id FROM task_links l JOIN chain ON l.task_id=chain.id) SELECT t.role_id AS roleId FROM tasks t JOIN chain ON t.id=chain.id',taskId);
     const tools=this.s.mcp.taskConnections(taskId,current.agent).servers;
     const skills=this.s.skills.taskSkills(taskId,current.agent).skills;
@@ -71,10 +79,11 @@ export class RoomLedger {
         throw Errors.forbidden('岗位的工具或技能授权已收紧，请核对本支授权');
     }
   }
-  claim(attempt:Attempt,prompt:string){
+  claim(attempt:Attempt,prompt:string,inputs:Parameters<DeliveryLedger['claim']>[1]=[]){
     this.db.tx(()=>{
       const changed=this.db.run("UPDATE room_attempts SET state='running',settled=0,input_hash=?,revision=revision+1,reason='' WHERE id=? AND state='ready'",digest(prompt),attempt.id).changes;
       if(!changed)throw Errors.conflict('这次岗位执行已被认领');
+      this.deliveries.claim(attempt.id,inputs);
       this.changed();
     });
   }
@@ -101,8 +110,13 @@ export class RoomLedger {
     this.db.run("UPDATE room_rounds SET state='paused',note=? WHERE id=?",reason,this.roundId);
     this.s.tasks.roomStatus(this.roomId,'paused');
   }
-  complete(attempt:Attempt,reply:RoomReply,savePost:()=>void,roleName:string,progress?:string|null){
+  complete(attempt:Attempt,reply:RoomReply,savePost:()=>void,roleName:string,progress?:string|null,output?:Awaited<ReturnType<DeliveryLedger['output']>>){
     this.db.tx(()=>{
+      if(this.deliveries.job(attempt.taskId)){
+        const source=this.read(attempt.id),owner=this.owner();
+        if(source?.taskId!==attempt.taskId||source.state!=='running'||!owner.open||owner.stopping)throw Errors.conflict('来源尝试已结束');
+        if(output)this.deliveries.publish(attempt.taskId,attempt.id,output);
+      }
       savePost();
       this.db.run('UPDATE room_attempts SET state=?,reply=?,revision=revision+1 WHERE id=?',
         reply.question?'question':'done',JSON.stringify(reply),attempt.id);

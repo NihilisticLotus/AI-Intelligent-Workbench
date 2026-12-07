@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { RoleInput, RoomWork } from '@aic/protocol';
 import { getRole, saveRole } from '../src/roles';
-import { openDb } from '../src/db';
+import { openDb, SCHEMA_VERSION } from '../src/db';
 import { Errors } from '../src/util';
 import { createServer, request } from 'node:http';
 import { spawn } from 'node:child_process';
@@ -517,7 +517,7 @@ it('v37 迁移后旧轮仍可读且无可伪造的请示，重复开库保留记
   try{old.exec(restoreV37);}finally{old.close();}
   for(let i=0;i<2;i++){
     const db=openDb(file);
-    try{expect(db.get('PRAGMA user_version')).toEqual({user_version:38});expect(db.all('SELECT id FROM room_questions')).toEqual([]);}
+    try{expect(db.get('PRAGMA user_version')).toEqual({user_version:SCHEMA_VERSION});expect(db.all('SELECT id FROM room_questions')).toEqual([]);}
     finally{db.close();}
   }
   await reopen();

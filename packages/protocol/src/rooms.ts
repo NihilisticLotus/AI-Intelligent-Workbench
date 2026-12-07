@@ -13,9 +13,12 @@ export const RoomTurn = z.object({
   split: z.boolean().default(false),
 }).strict().refine(t => (!t.split || t.mode === 'lead') && (t.mode === 'mention') === !!t.targetId, '请选择对应的发言岗位和规则');
 export type RoomTurn = z.infer<typeof RoomTurn>;
+const workKey=z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,39}$/);
+const order=z.object({roleId:id,prompt:text,workKey:workKey.optional(),needs:z.array(workKey).max(6).optional(),
+  file:z.string().trim().min(1).max(500).optional()}).strict();
 export const RoomReply = z.object({
   summary: z.string().trim().max(16000).optional(), question: text.optional(), progress: z.boolean().default(true),
-  delegates: z.array(z.object({roleId:id, prompt:text}).strict()).max(7).default([]),
+  delegates: z.array(order).max(7).default([]),
   parallel: z.boolean().default(false),
   options: z.array(z.string().trim().min(1).max(160)).min(2).max(8).optional(),
 }).strict().refine(r => r.summary !== undefined || !!r.question, '请返回结论或给制作人的具体问题');
@@ -32,13 +35,26 @@ export const RoomReceipt = z.object({attemptId:id, requestId:id, answer:z.string
 export const RoomWorkQuery = z.object({before:z.coerce.number().int().positive().optional(),questionId:id.optional()}).strict();
 export type RoomWorkQuery = z.infer<typeof RoomWorkQuery>;
 export const RoomWork = z.object({
-  open:z.boolean(),stopping:z.boolean(),before:z.number().int().positive().nullable(),
+  open:z.boolean(),stopping:z.boolean(),before:z.number().int().positive().nullable(),hasDeliveries:z.boolean().optional(),
   attempts:z.array(z.object({id, taskId:id, roleId:id, stage:z.string(), revision,
     previousId:id.nullable(),state:z.enum(['ready','running','done','question','blocked','unknown','cancelled','failed']),reason:z.string()})),
   questions:z.array(z.object({id, taskId:id, roleId:id, attemptId:id, revision, text,
     options:z.array(z.object({id,label:z.string()})), state:z.enum(['pending','answered','closed']), answer:z.string().nullable()})),
 });
 export type RoomWork = z.infer<typeof RoomWork>;
+const fingerprint=z.string().regex(/^[a-f0-9]{64}$/);
+const materialKind=z.enum(['summary','table','diff']);
+const deliveredInput=z.object({key:workKey,taskId:id,attemptId:id,version:fingerprint,kind:materialKind});
+export const RoomDeliveries=z.object({jobs:z.array(z.object({
+  key:workKey,roleId:id,title:text,needs:z.array(workKey),taskId:id.nullable(),attemptId:id.nullable(),
+  kind:materialKind,file:z.string().nullable(),version:fingerprint.nullable(),current:fingerprint.nullable(),
+  preview:z.string(),reason:z.string(),inputs:z.array(deliveredInput),excerpts:z.array(z.object({key:workKey,text:z.string()})),
+  reviewed:z.boolean(),outdated:z.boolean(),conclusion:z.string(),
+}))});
+export type RoomDeliveries=z.infer<typeof RoomDeliveries>;
+export const SelectRoomDelivery=z.object({attemptId:id,previous:fingerprint.nullable(),version:fingerprint}).strict();
+export type SelectRoomDelivery=z.infer<typeof SelectRoomDelivery>;
+export const SelectedRoomDelivery=z.object({version:fingerprint});
 export const Room = z.object({
   taskId:id, title:z.string(), leadId:id, members:z.array(z.object({id,name:z.string()})),
   rounds:z.array(z.object({id, text:z.string(), mode:z.enum(['lead','mention','review']),

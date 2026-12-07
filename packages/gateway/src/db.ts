@@ -478,6 +478,12 @@ const MIGRATIONS: string[] = [
      device_id TEXT NOT NULL,request_id TEXT NOT NULL,signature TEXT NOT NULL,result TEXT NOT NULL,PRIMARY KEY(round_id,device_id,request_id));
    CREATE TABLE room_progress(round_id TEXT NOT NULL REFERENCES team_rounds(round_id) ON DELETE CASCADE,
      key TEXT NOT NULL,result TEXT,PRIMARY KEY(round_id,key));`,
+  // v39：工作标识局限于本轮；实收版本与真正派发的尝试同时提交。
+  `CREATE TABLE room_jobs(round_id TEXT NOT NULL REFERENCES team_rounds(round_id) ON DELETE CASCADE,
+     work_key TEXT NOT NULL,role_id TEXT NOT NULL,title TEXT NOT NULL,needs TEXT NOT NULL,file TEXT,
+     task_id TEXT UNIQUE REFERENCES tasks(id) ON DELETE SET NULL,attempt_id TEXT REFERENCES room_attempts(id) ON DELETE SET NULL,
+     version TEXT,PRIMARY KEY(round_id,work_key));
+   CREATE TABLE room_inputs(attempt_id TEXT PRIMARY KEY REFERENCES room_attempts(id) ON DELETE CASCADE,inputs TEXT NOT NULL,evidence TEXT NOT NULL);`,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

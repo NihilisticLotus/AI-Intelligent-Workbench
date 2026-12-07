@@ -43,7 +43,7 @@ const excludeConsole = process.platform === 'win32' ? ':(top,exclude,icase,liter
 function environmentPath(name: string) {
   return name.toLowerCase().split('/').some(part => part === '.env' || part.startsWith('.env.'));
 }
-function protectedTablePath(name: string) {
+export function protectedTablePath(name: string) {
   return environmentPath(name) || name.toLowerCase().split('/').some(part =>
     part === '.aic' || (part.startsWith('.') && IGNORED.has(part)) ||
     /^\.?(?:credentials?|secrets?|tokens?|passwords?|cookies)(?:\.|$)/.test(part));
@@ -528,7 +528,7 @@ export class WorkspaceManager {
     const tree = useSnapshot ? record.snapshotAfter! : await this.buildTree(record, current,env);
     const files = await this.compareTrees(record,record.baseRef,tree,current,record.largeFiles,env);
     const value = { tree, result: { files, revision: createHash('sha256').update(fingerprint).digest('hex'), added: files.reduce((n,f) => n+f.added,0), removed: files.reduce((n,f) => n+f.removed,0) } };
-    this.changesCache.set(record.taskId, { fingerprint, until: Date.now() + 1500, value });
+    if (!liveCopy) this.changesCache.set(record.taskId, { fingerprint, until: Date.now() + 1500, value });
     return value;
   }
   private async compareTrees(record:WorkspaceRecord, from:string, tree:string, current:WorkspaceFile[], largeFiles:WorkspaceFile[], env?:NodeJS.ProcessEnv) {
@@ -827,8 +827,8 @@ export class WorkspaceManager {
     }));
   }
 
-  fileDiff(taskId: string, relative: string): Promise<WorkspaceFileDiff> {
-    return this.fileDiffs(taskId, [relative], diff => diff).then(async files => {
+  fileDiff(taskId: string, relative: string, liveCopy = false): Promise<WorkspaceFileDiff> {
+    return this.fileDiffs(taskId, [relative], diff => diff, liveCopy).then(async files => {
       const diff = files.get(relative) ?? fail('workspace.file', '该文件不在任务改动列表中。');
       if (diff.file.path !== relative) throw Errors.forbidden('文件名含有受保护的信息，不能显示文本差异。');
       const reason = await this.reviewBlockedReason(taskId, diff);
@@ -836,16 +836,16 @@ export class WorkspaceManager {
     });
   }
 
-  private async withReviewTree<T>(taskId: string, read: (record: WorkspaceRecord, files: WorkspaceChange[], tree: string, env: NodeJS.ProcessEnv) => Promise<T>) {
+  private async withReviewTree<T>(taskId: string, read: (record: WorkspaceRecord, files: WorkspaceChange[], tree: string, env: NodeJS.ProcessEnv) => Promise<T>, liveCopy = false) {
     const record = await this.checkedRecord(taskId);
     return this.comparisonObjects(record, async env => {
-      const { result, tree } = await this.changes(record, false, env, record.kind === 'worktree');
+      const { result, tree } = await this.changes(record, liveCopy, env, liveCopy || record.kind === 'worktree');
       return read(record, result.files, tree, env);
     });
   }
 
   /** 同一批意见共享一棵比较树；临时 Git 对象在全部文件读完后释放。 */
-  fileDiffs<T>(taskId: string, paths: readonly string[], select: (diff: WorkspaceFileDiff) => T): Promise<Map<string, T>> {
+  fileDiffs<T>(taskId: string, paths: readonly string[], select: (diff: WorkspaceFileDiff) => T, liveCopy = false): Promise<Map<string, T>> {
     const selected = new Set(paths.map(workspaceRelative));
     return this.exclusive(taskId, () => this.withReviewTree(taskId, async (record, files, tree, env) => {
       const patches = new Map<string, T>();
@@ -853,7 +853,7 @@ export class WorkspaceManager {
         if (selected.has(file.path)) patches.set(file.path, select(await this.reviewPatch(record, file, tree, env)));
       }
       return patches;
-    }));
+    }, liveCopy));
   }
 
   private async reviewBlockedReason(taskId: string, diff: WorkspaceFileDiff) {

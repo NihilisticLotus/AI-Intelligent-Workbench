@@ -6,8 +6,8 @@
 
 | 文档 | 说明 |
 |---|---|
-| [design/design.md](design/design.md) | 架构设计 v0.4.85。§26.7 是团队任务、请示、尝试与版本化交付的实施设计。现有架构覆盖副本与审阅、岗位权限、记忆、能力中心、自动化、监控与设备安全。 |
-| [design/ui-design.md](design/ui-design.md) | 界面设计 v0.3.66。§5.15 补充团队请示、双端答复和交付清单的操作设计。其余章节涵盖任务、配表审阅、项目切换、岗位、自动化、能力中心及监控。 |
+| [design/design.md](design/design.md) | 架构设计 v0.4.87。§26.7 是团队任务、请示、尝试与版本化交付的实施设计。现有架构覆盖副本与审阅、岗位权限、记忆、能力中心、自动化、监控与设备安全。 |
+| [design/ui-design.md](design/ui-design.md) | 界面设计 v0.3.68。§5.15 补充团队请示、双端答复和交付清单的操作设计。其余章节涵盖任务、配表审阅、项目切换、岗位、自动化、能力中心及监控。 |
 | [prototype/index.html](prototype/index.html) | 可点击原型（双击打开）：工作台、看板、Agent、资产、生成、自动化、监控、能力 |
 
 ## 调研
@@ -35,7 +35,7 @@
 | 文档 | 说明 |
 |---|---|
 | [plans/phase-1.md](plans/phase-1.md) | 第一阶段：本机浏览器版，8 步（1.1～1.8 含 1.7 手机真机验收已全部完成收口）；第 2 节是接口规则 |
-| [plans/phase-2.md](plans/phase-2.md) | 2.1～2.7 及 2.8a 已交付。§8 为岗位与记忆蓝图，§9 记录 Orca、T3 Code 已吸收能力及后续排期，§10 记录岗位答复验收，以及后续依赖交付和简报的完成标准。 |
+| [plans/phase-2.md](plans/phase-2.md) | 2.1～2.7 及 2.8a、2.8b 已交付。§8 为岗位与记忆蓝图，§9 记录 Orca、T3 Code 已吸收能力及后续排期，§10 记录岗位答复验收，以及后续依赖交付和简报的完成标准。 |
 
 ## 过程记录
 
@@ -47,6 +47,7 @@
 | [acceptance/review-turn-tables.md](acceptance/review-turn-tables.md) | 最近完成轮、累计改动和配表只读预览的桌面及配对窄屏验收 |
 | [acceptance/workbench-review-2026-12-01.md](acceptance/workbench-review-2026-12-01.md) | 全工作台复审、问题单、冻结源码门禁与配对窄屏 Edge 证据 |
 | [acceptance/step-2.8a.md](acceptance/step-2.8a.md) | 岗位请示、原任务续办、争答及中断恢复的离线与 Edge 验收 |
+| [acceptance/step-2.8b.md](acceptance/step-2.8b.md) | 岗位前置、版本选择、实收材料和过时结论的离线与 Edge 验收 |
 | [acceptance/step-2.7.md](acceptance/step-2.7.md) | 日历、文件触发、白名单审批和任务回查的离线与 Edge 验收 |
 | [acceptance/workbench-b.md](acceptance/workbench-b.md) | 工作副本预览、执行复核、跨项目原任务、长会话与待办恢复；离线与配对 Edge 验收 |
 | [acceptance/step-2.6.md](acceptance/step-2.6.md) | 三种发言规则、权限继承、父任务取消、侧聊隔离及独立复审的离线浏览器证据 |
@@ -181,3 +182,5 @@
 - [ISSUE-0252 删除已交付岗位会阻断其他岗位续办](issues/ISSUE-0252-room-deleted-sibling.md)
 - [ISSUE-0253 共享答复可能包含只在子任务出现的私有值](issues/ISSUE-0253-room-answer-redaction.md)
 - [ISSUE-0254 回包丢失后读取旧回执依赖历史材料](issues/ISSUE-0254-room-lost-answer-receipt.md)
+- [ISSUE-0255 选版与续办提交顺序](issues/ISSUE-0255-room-version-selection-in-flight.md)
+- [ISSUE-0256 依据更新后保留原结论](issues/ISSUE-0256-room-review-original-conclusion.md)

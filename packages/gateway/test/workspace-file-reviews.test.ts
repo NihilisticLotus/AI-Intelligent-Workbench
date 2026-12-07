@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { WorkspaceFileReviews } from '@aic/protocol';
-import { openDb } from '../src/db';
+import { openDb, SCHEMA_VERSION } from '../src/db';
 import { MemorySecretStore } from '../src/secrets';
 import { makeProject, WsClient, type TestGw } from './helpers';
 import { LAN_ALIAS, LAN_SELECTION, startLanGateway } from './fixtures/lan-gateway';
@@ -153,7 +153,7 @@ it('v35 单行批注升级后保持原值，重开保留已阅指纹并随任务
   } finally { old.close(); }
   const migrated = openDb(file);
   try {
-    expect(migrated.get('PRAGMA user_version')).toEqual({user_version:38});
+    expect(migrated.get('PRAGMA user_version')).toEqual({user_version:SCHEMA_VERSION});
     expect(migrated.get("SELECT new_line,end_line,excerpt_verified,body FROM diff_comments WHERE id='c'")).toEqual({new_line:2,end_line:null,excerpt_verified:0,body:'复核'});
     expect(() => migrated.run("UPDATE diff_comments SET end_line=1 WHERE id='c'")).toThrow();
     migrated.run('INSERT INTO workspace_file_reviews(task_id,path_hash,patch_hash) VALUES(?,?,?)','old','a'.repeat(64),'b'.repeat(64));

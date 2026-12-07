@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { RoomWork, RoomReceipt } from '@aic/protocol';
+import { FeatureKey, RoomWork, RoomReceipt } from '@aic/protocol';
 import { api, roomWorkVersion, useApp, useRemoteAccess } from '../state/app';
 import { useStore } from '../state/store';
 import { newOpId } from '../lib/ids';
 import { formatApiError } from './ui';
+import { DeliveriesPanel } from './room-deliveries';
 
 type Question=RoomWork['questions'][number];
 const states={ready:'等待续办',running:'执行中',done:'已完成',question:'等待答复',blocked:'待核对后继续',unknown:'执行结果待核对',cancelled:'已停止',failed:'执行未完成'};
@@ -39,6 +40,7 @@ function QuestionCard({q,path,name,online,reload,focus}:{q:Question;path:string;
 
 export function TeamWorkPanel({root,roundId,name,questionId}:{root:string;roundId:string;name:(role:string)=>string;questionId?:string}){
   const path='/tasks/'+encodeURIComponent(root)+'/room/rounds/'+encodeURIComponent(roundId);
+  const supportsDeliveries=useApp(s=>!!s.hello?.features[FeatureKey.RoomDeliveries]);
   const version=useStore(roomWorkVersion,n=>n),conn=useApp(s=>s.conn),remote=useRemoteAccess();
   const [snapshot,setSnapshot]=useState<RoomWork|null>(null),[error,setError]=useState(''),[sync,setSync]=useState(false);
   const [refresh,setRefresh]=useState(0),[busy,setBusy]=useState(false);
@@ -66,6 +68,7 @@ export function TeamWorkPanel({root,roundId,name,questionId}:{root:string;roundI
         catch(e){setError(formatApiError(e));}finally{setBusy(false);}
       }}>继续此任务</button>}
     </div>)}
+    {supportsDeliveries&&snapshot?.hasDeliveries&&<DeliveriesPanel key={path} path={path} name={name} remote={remote} online={sync&&conn==='online'} version={version} onSelecting={setBusy} pending={snapshot.questions.filter(q=>q.state==='pending').map(q=>q.taskId)} canSelect={!snapshot.stopping}/>}
     {snapshot?.questions.map(q=><QuestionCard key={q.id} q={q} path={path} name={name(q.roleId)} online={sync&&conn==='online'} reload={reload} focus={questionId===q.id}/>)}
     {snapshot?.before!=null&&<button className="btn sm" onClick={()=>setBefore(snapshot.before!)}>查看更早的答复</button>}
     {before!==undefined&&<button className="btn sm" onClick={()=>setBefore(undefined)}>回到最近答复</button>}

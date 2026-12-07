@@ -11,6 +11,7 @@ import {startLanGateway,LAN_SELECTION,LAN_ALIAS} from '../../packages/gateway/te
 import {edgePages,until} from './edge-test-page.mts';
 import {closeTestBrowser} from './edge-test-exit.mts';
 import {testGate} from '../../packages/gateway/test/helpers';
+import {verifyDeliveries} from './room-deliveries-check.mts';
 
 const root=mkdtempSync(path.join(tmpdir(),'aic-room-work-'));
 const profile=path.join(root,'edge'),dir=path.join(root,'project');mkdirSync(dir);
@@ -167,6 +168,8 @@ try{
   await pc.read("document.querySelector('.team-work').scrollIntoView({block:'center'})");await pc.shot('review-resumed');
   assert.deepEqual(errors,[]);
   console.log('ROOM_WORK_OK',JSON.stringify({root,receipts,calls:firstCalls,budgetCalls:calls.length-firstCalls}));
+  await verifyDeliveries(t,token,project.id,pc,phone);
+  assert.deepEqual(errors,[]);
 }finally{
   releaseAnswer.open();
   close();

@@ -72,6 +72,7 @@ export function systemRoutes(s: Services) {
         [FeatureKey.TaskMemory]: true,
         [FeatureKey.Lan]: true,
         [FeatureKey.RoomWork]: true,
+        [FeatureKey.RoomDeliveries]: true,
         [FeatureKey.SideChat]: true,
         [FeatureKey.AgentToggle]: true,
         [FeatureKey.Drafts]: true,

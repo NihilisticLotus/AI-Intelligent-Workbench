@@ -260,3 +260,5 @@
 | [ISSUE-0252](ISSUE-0252-room-deleted-sibling.md) | 删除已交付岗位会阻断其他岗位续办 | fixed | 独立复审 | 2026-12-07 | 2026-12-07 |
 | [ISSUE-0253](ISSUE-0253-room-answer-redaction.md) | 共享答复可能包含只在子任务出现的私有值 | fixed | 独立复审 | 2026-12-07 | 2026-12-07 |
 | [ISSUE-0254](ISSUE-0254-room-lost-answer-receipt.md) | 回包丢失后读取旧回执依赖历史材料 | fixed | 独立复审 | 2026-12-07 | 2026-12-07 |
+| [ISSUE-0255](ISSUE-0255-room-version-selection-in-flight.md) | 选版尚在保存时可以提前续办 | fixed | 浏览器验收 | 2026-12-07 | 2026-12-07 |
+| [ISSUE-0256](ISSUE-0256-room-review-original-conclusion.md) | 依据更新后需保留当时的 QA 结论 | fixed | 交付验收 | 2026-12-07 | 2026-12-07 |

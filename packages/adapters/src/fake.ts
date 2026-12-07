@@ -135,7 +135,12 @@ class FakeConnection implements AgentConnection {
       const input=JSON.parse(roomInput[1]!) as {stage:string;roleId:string;topic:string;members:{id:string;name:string}[]};
       const member=input.members.find(m=>m.id===input.roleId);
       const topic=input.topic.split('\n')[0]!.slice(0,80);
-      const delegates=input.stage==='拆单'?input.members.filter(m=>m.id!==input.roleId).map(m=>({roleId:m.id,prompt:m.name+'评审：'+topic})):[];
+      const members=input.stage==='拆单'?input.members.filter(m=>m.id!==input.roleId):[];
+      const reviewer=members.find(m=>/QA|质检|测试|验版/i.test(m.name));
+      const planned=reviewer && members.length>1 && text.includes('workKey') && /前置|依赖|验版|等.{0,30}交付/.test(topic);
+      const delegates=members.map((m,i)=>({roleId:m.id,prompt:m.name+'评审：'+topic,...(planned?{
+        workKey:'job'+i,...(m===reviewer?{needs:members.flatMap((n,k)=>n===reviewer?[]:['job'+k])}:{})
+      }:{})}));
       const summary=input.stage==='汇总'?'会审结论：已核对各岗位意见及改动清单，请制作人验收。':input.stage==='拆单'?'已按岗位职责拆分评审任务。':(member?.name??'岗位')+'意见：建议围绕“'+topic+'”先确认验收条件。';
       await this.say(JSON.stringify({summary,delegates,parallel:true}),signal);
       return;

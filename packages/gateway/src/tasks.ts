@@ -147,7 +147,7 @@ class SlotBusyError extends Error {
   constructor() { super('并发已满'); this.name = 'SlotBusyError'; }
 }
 
-type RoomTurnHooks = {check:()=>void; claim:()=>void; settled:()=>void};
+type RoomTurnHooks = {check:()=>void; verifyInputs?:()=>Promise<string>; claim:(prompt:string)=>void; settled:()=>void};
 
 export class TaskService {
   private roomAdmissions=new Map<string,RoomTurnHooks & {denied?:AppError}>();
@@ -1195,7 +1195,14 @@ export class TaskService {
         turnComparison = await this.workspaces.beginTurnComparison(taskId).catch(error => { captureError = error; return undefined; });
       rt = await this.ensureRuntime(taskId, abort.signal);
       const inline = !handoff && await this.workspaces?.artifactConflicts(taskId,'.aic/TASK.md');
-      const promptText = inline ? (await this.taskSummaryText(taskId))+'\n## 本轮用户消息\n\n'+text : text;
+      let promptText = inline ? (await this.taskSummaryText(taskId))+'\n## 本轮用户消息\n\n'+text : text;
+      const admission=this.roomAdmissions.get(taskId);
+      if(admission?.verifyInputs){
+        try{promptText+='\n'+await admission.verifyInputs();}catch(error){
+          if(error instanceof AppError)admission.denied=error;
+          throw error;
+        }
+      }
       if (abort.signal.aborted) throw new AbortError();
       this.checkTurnAdmission(taskId,triggerSource);
       this.turnActivity.set(taskId, { startedAt: now(), action: '正在处理任务' }); this.emitUpdated(taskId);
@@ -1224,7 +1231,7 @@ export class TaskService {
         }, Math.min(1000, this.noResponseNoticeMs, this.noResponseCancelMs));
         watchdog.unref?.();
       });
-      this.roomAdmissions.get(taskId)?.claim();
+      admission?.claim(promptText);
       delivered = true;
       const prompt = this.promptRuntime(rt, { ...(handoff?.input ?? {text:promptText}), attachments }, abort.signal);
       let r: Awaited<typeof prompt>;

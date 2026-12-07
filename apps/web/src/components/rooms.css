@@ -22,3 +22,14 @@ dialog.side-chat { margin: 0 0 0 auto; width: min(440px,100vw); height: 100%; ma
 .room-question label { display: grid; gap: .25rem; }
 .room-question textarea, .room-question select { width: 100%; min-width: 0; }
 .room-question button { justify-self: start; }
+.room-deliveries, .room-delivery { display: grid; min-width: 0; gap: .5rem; }
+.room-deliveries header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; }
+.room-delivery { padding: .75rem; border: 1px solid var(--line); border-radius: .5rem; overflow-wrap: anywhere; }
+.room-delivery p, .room-deliveries h4 { margin: 0; }
+.room-delivery summary { cursor: pointer; padding-block: .45rem; }
+.room-delivery details > * + *, .room-delivery details > div > * + * { margin-block-start: .5rem; }
+.room-delivery pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85rem; }
+@media (max-width: 600px) {
+  .room-delivery summary, .room-deliveries button, .room-delivery a { min-height: 44px; }
+  .room-delivery a { display: inline-flex; align-items: center; }
+}

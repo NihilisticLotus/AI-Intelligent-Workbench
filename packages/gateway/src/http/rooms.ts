@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { AnswerQuestion, RoomResume, RoomWorkQuery, CreateRoom, RoomTurn, SideQuestion, RoomHistoryQuery, RoomSectionQuery } from '@aic/protocol';
+import { AnswerQuestion, RoomResume, RoomWorkQuery, SelectRoomDelivery, CreateRoom, RoomTurn, SideQuestion, RoomHistoryQuery, RoomSectionQuery } from '@aic/protocol';
 import type { Services } from '../services';
 import { Rooms } from '../rooms';
 import { SideChat } from '../side-chat';
@@ -12,6 +12,13 @@ export function roomRoutes(s:Services) {
   const routes=new Hono<Env>(), rooms=new Rooms(s), side=new SideChat(s);
   s.tasks.roomLifecycle=rooms;
   routes.get('/tasks/:id/room/rounds/:round/work',c=>c.json(rooms.ledger(c.req.param('id'),c.req.param('round')).snapshot(parseQuery(c,RoomWorkQuery))));
+  routes.get('/tasks/:id/room/rounds/:round/deliveries',async c=>
+    c.json(await rooms.ledger(c.req.param('id'),c.req.param('round')).deliveries.snapshot()));
+  routes.post('/tasks/:id/room/rounds/:round/deliveries/:key/select',async c=>{
+    requireLocal(c,'请在电脑上核对并选用交付版本');
+    const ledger=rooms.ledger(c.req.param('id'),c.req.param('round'));
+    return c.json(await ledger.deliveries.select(c.req.param('key'),await readBody(c,SelectRoomDelivery),c.get('device').id));
+  });
   routes.post('/tasks/:id/room/rounds/:round/questions/:question/answer',async c=>{
     const body=await readBody(c,AnswerQuestion);
     return c.json(await rooms.ledger(c.req.param('id'),c.req.param('round')).answer(c.req.param('question'),body,c.get('device').id));

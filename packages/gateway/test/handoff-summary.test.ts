@@ -145,7 +145,8 @@ describe('交接摘要与探针',()=>{
 
   it.each(['invalid','timeout'] as const)('摘要 %s 后使用 H4，保留一次占额并停止',async mode=>{
     const {s,id,seen,selection}=await setup(mode);
-    const result=await previewHandoff(s,id,{agent:'codex'},{summaryModel:selection,summaryTimeoutMs:mode==='timeout'?250:2000});
+    // 回环服务收到请求后保持连接，给 Windows 冷启动留出时间再验证无响应超时。
+    const result=await previewHandoff(s,id,{agent:'codex'},{summaryModel:selection,summaryTimeoutMs:2000});
     expect(result.level).toBe('H4');
     expect(result.quality.summaryFailure).toBe('summary');
     expect(result.document.decisions).toBeUndefined();

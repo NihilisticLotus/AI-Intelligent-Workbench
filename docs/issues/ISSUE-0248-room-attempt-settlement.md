@@ -20,3 +20,4 @@
 ## 验证与时间线
 
 - 2026-12-07 在真实 Gateway 和临时 SQLite 上运行排队改权、适配器收尾失败、待答时取消三个专项用例，全部通过。[离线回归](../../packages/gateway/test/room-continuation.test.ts)
+- 2026-12-07 修复与离线回归随 `dcb9aff` 交付。

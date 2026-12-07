@@ -61,6 +61,10 @@ export async function verifyDeliveries(t:TestGw,token:string,projectId:string,pc
     const file=path.join(s.tasks.get(producer.task_id).workspace!.path!,'dodge.csv');
     writeFileSync(file,'name,frames\ndodge,6\n');runQA.open();
     await pc.check(pc.button('继续此任务'));await pc.click(card('数值')+".querySelector('summary')");
+    await pc.check(card('数值')+"?.innerText.includes('交付版本已变化')");
+    const waiting=s.db.get<{status:string}>("SELECT t.status FROM room_jobs j JOIN tasks t ON t.id=j.task_id JOIN room_rounds r ON r.id=j.round_id WHERE j.work_key='qa' AND r.room_id=?",room);
+    assert.equal(waiting?.status,'paused');
+    await pc.read(card('数值')+".scrollIntoView({block:'center',behavior:'instant'})");await pc.shot('review-version-changed');
     await phone.click(card('数值')+".querySelector('summary')");
     assert.ok(!await phone.read(uiButton('数值','选用当前版本')));
     await pc.click(uiButton('数值','选用当前版本'));
@@ -75,7 +79,27 @@ export async function verifyDeliveries(t:TestGw,token:string,projectId:string,pc
     const qa=calls.filter(c=>c.role===roles[3]);assert.equal(qa.length,1);assert.ok(qa[0]!.text.includes('dodge,6'));
     await pc.read('window.holdRoomSocket=true;window.roomSocket.close()');
     await pc.visible('连接恢复后可重新核对材料。');
-    await pc.read('window.holdRoomSocket=false');await pc.check(pc.button('刷新依据'));
+    // 重连时单独延后交付读取，确认上一连接缓存的摘录必须等读取成功才能重新显示。
+    await pc.read(`(() => {
+      const fetchReal=window.fetch.bind(window);
+      const gate=new Promise(resolve=>{window.releaseDeliveryRead=resolve;});
+      window.fetch=async(...args)=>{
+        if(new URL(args[0]?.url??args[0],location.href).pathname.endsWith('/deliveries')){
+          window.deliveryReadPending=true;await gate;
+        }
+        return fetchReal(...args);
+      };
+      window.restoreDeliveryRead=()=>{window.fetch=fetchReal;window.releaseDeliveryRead();};
+      window.holdRoomSocket=false;
+    })()`);
+    try{
+      await pc.check('window.deliveryReadPending');
+      await pc.visible('正在核对交付依据…');
+      assert.equal(await pc.read("document.querySelector('.room-deliveries')?.innerText.includes('dodge,6')"),false);
+    }finally{await pc.read('window.restoreDeliveryRead()');}
+    await pc.check(card('QA')+"?.innerText.includes('已核对材料')");
+    if(!await pc.read(card('QA')+".querySelector('details').open"))await pc.click(card('QA')+".querySelector('summary')");
+    await pc.check(card('QA')+"?.innerText.includes('dodge,6')");
     writeFileSync(file,'name,frames\ndodge,7\n');
     await phone.press('刷新依据');await phone.check(card('QA')+"?.innerText.includes('依据已更新')");
     await phone.send('Page.bringToFront');
@@ -93,9 +117,10 @@ export async function verifyDeliveries(t:TestGw,token:string,projectId:string,pc
     assert.equal(persisted,1);assert.equal(calls.length,5);
     assert.equal((await t.api('POST','/tasks/'+producer.task_id+'/discard',{token})).status,200);
     await pc.press('刷新依据');
+    await pc.check(card('数值')+"?.innerText.includes('交付材料不可读')");
     await pc.check(card('QA')+"?.innerText.includes('当前无法打开这份原始材料')");
     await pc.check(card('QA')+"?.innerText.includes('当时的结论')");
     await pc.check("!("+card('QA')+"?.innerText.includes('dodge,6'))");
-    console.log('ROOM_DELIVERIES_OK',JSON.stringify({calls:calls.length,qaCalls:qa.length,inputs:2,oldFrames:6,currentFrames:7,recycledConclusion:true}));
+    console.log('ROOM_DELIVERIES_OK',JSON.stringify({calls:calls.length,qaCalls:qa.length,inputs:2,oldFrames:6,currentFrames:7,recycledConclusion:true,reconnectVerified:true}));
   }finally{program.open();runQA.open();s.tasks.roomTurn=turn;s.agentSvc.acquire=acquire;adapter.spawn=spawn;}
 }

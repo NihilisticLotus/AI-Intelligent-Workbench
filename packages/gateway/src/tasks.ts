@@ -1211,6 +1211,10 @@ export class TaskService {
       let lastNotice = -Infinity;
       this.activeTools.set(taskId, { sessionId: rt.sessionId, ids: new Set() });
       const noticeId = newId('idle');
+      try{admission?.claim(promptText);}catch(error){
+        if(admission && error instanceof AppError)admission.denied=error;
+        throw error;
+      }
       const timeout = new Promise<never>((_, reject) => {
         watchdog = setInterval(() => {
           // 等待审批不计时。工具执行中不提醒、改用更长的上限：静默构建不算断联，
@@ -1231,7 +1235,6 @@ export class TaskService {
         }, Math.min(1000, this.noResponseNoticeMs, this.noResponseCancelMs));
         watchdog.unref?.();
       });
-      admission?.claim(promptText);
       delivered = true;
       const prompt = this.promptRuntime(rt, { ...(handoff?.input ?? {text:promptText}), attachments }, abort.signal);
       let r: Awaited<typeof prompt>;
@@ -1303,7 +1306,9 @@ export class TaskService {
         this.setStatus(taskId, 'paused');
       } else if (e instanceof SlotBusyError) {
         this.setStatus(taskId, 'paused');
-      } else if (e instanceof AppError && e.body.code === ErrorCode.UsageCapExceeded) {
+      } else if (e instanceof AppError && (e.body.code===ErrorCode.UsageCapExceeded ||
+          (this.roomAdmissions.get(taskId)?.denied===e && [403,404,409,429].includes(e.status)))) {
+        // 派发前等待版本或授权可以在原任务续办，任务列表与工作清单一致。
         this.setStatus(taskId, 'paused');
       } else if (e instanceof AgentError) {
         this.onAgentError(taskId, rt, e);

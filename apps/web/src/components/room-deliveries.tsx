@@ -5,6 +5,13 @@ import {formatApiError} from './ui';
 
 const kinds={summary:'结论摘录',table:'配表改动',diff:'文件差异'};
 type Job=RoomDeliveries['jobs'][number];
+function deliveryStatus(job:Job){
+  if(job.reviewed)return '已核对材料';
+  if(!job.attemptId)return job.needs.length&&!job.inputs.length?'等待前置交付':'等待岗位交付';
+  if(!job.current)return '交付材料不可读';
+  if(!job.version)return '等待选用交付版本';
+  return job.version===job.current?'已交付':'交付版本已变化';
+}
 function TaskLink({task,children}:{task:string;children:React.ReactNode}){
   return <a href={'#/t/'+encodeURIComponent(task)}>{children}</a>;
 }
@@ -12,7 +19,10 @@ export function DeliveriesPanel({path,name,online,remote,version,canSelect,pendi
   const [data,setData]=useState<RoomDeliveries|null>(null),[error,setError]=useState(''),[refresh,setRefresh]=useState(0);
   const [saving,setSaving]=useState(false),[reading,setReading]=useState(false);
   useEffect(()=>{
-    if(!online)return;
+    if(!online){
+      setData(null);setReading(false);setError('');
+      return;
+    }
     let live=true;
     const timer=setTimeout(()=>{
       setReading(true);
@@ -38,13 +48,14 @@ export function DeliveriesPanel({path,name,online,remote,version,canSelect,pendi
   return <section className="room-deliveries" aria-label="交付与依据">
     <header><h4>交付与依据</h4><button className="btn sm" disabled={!online||reading} onClick={()=>setRefresh(n=>n+1)}>刷新依据</button></header>
     {!online&&<p role="status">连接恢复后可重新核对材料。</p>}
+    {online&&!data&&!error&&<p role="status">正在核对交付依据…</p>}
     {error&&<p role="alert">{error}</p>}
     {jobs.map(job=><article key={job.key} className="room-delivery">
       <strong>{name(job.roleId)} · {job.title}</strong>
       {job.taskId&&pending.includes(job.taskId)&&jobs.some(j=>j.needs.includes(job.key))&&
         <p>此请示影响 {jobs.filter(j=>j.needs.includes(job.key)).map(j=>name(j.roleId)).join('、')}</p>}
       {job.needs.length>0&&<p>前置工作 · {job.needs.map(label).join('、')}</p>}
-      <p>{job.reviewed?'已核对材料':job.attemptId?'已交付':job.needs.length&&!job.inputs.length?'等待前置交付':'等待岗位交付'}
+      <p>{deliveryStatus(job)}
         {job.outdated&&<strong> · 依据已更新或不可读</strong>}</p>
       <details onToggle={e=>{if(e.currentTarget.open)setRefresh(n=>n+1);}}>
         <summary>{job.needs.length?'查看依据':'查看交付'}</summary>

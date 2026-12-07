@@ -16,6 +16,8 @@ type RoundRow = Pick<Round,'id'|'text'|'mode'|'state'|'note'> & {posts:string};
 type Order = RoomReply['delegates'][number];
 const normalize = (value:string) => value.normalize('NFKC').trim().toLowerCase().replace(/\s+/gu,' ');
 
+const requestIdentity=(order:Order)=>order.workKey?'work:'+order.workKey:order.roleId+'\n'+normalize(order.prompt);
+
 export function decodeRoomReply(raw:string):RoomReply {
   const text=raw.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i,'$1');
   if (!text.startsWith('{')) throw Errors.invalidState('岗位未返回约定的结论或请示格式，请制作人查看发言任务');
@@ -270,9 +272,12 @@ class RoomRound {
     this.check();
     if (!this.room.members.some(m=>m.id===order.roleId)) throw Errors.invalidState('委派目标不在本室');
     if (path.includes(order.roleId) || path.length>2) throw Errors.invalidState('委派形成循环或超过两层，已停止');
-    const key=order.roleId+'\n'+normalize(order.prompt);
+    const key=requestIdentity(order);
     const requestKey=this.ledger?digest(key):null;
-    const existing=requestKey && this.s.db.get<{task_id:string;parent_id:string}>('SELECT task_id,parent_id FROM task_links WHERE round_id=? AND request_key=?',this.id,requestKey);
+    // 具名工作的绑定与子任务同时写入。旧 v39 轮次的 request_key 由文案生成，也按原绑定恢复。
+    const existing=requestKey && (order.workKey
+      ? this.s.db.get<{task_id:string;parent_id:string}>('SELECT l.task_id,l.parent_id FROM room_jobs j JOIN task_links l ON l.task_id=j.task_id AND l.round_id=j.round_id WHERE j.round_id=? AND j.work_key=?',this.id,order.workKey)
+      : this.s.db.get<{task_id:string;parent_id:string}>('SELECT task_id,parent_id FROM task_links WHERE round_id=? AND request_key=?',this.id,requestKey));
     if (this.requests.has(key) || (existing && existing.parent_id!==parentId)) { this.duplicate(parentId,position); return; }
     if (this.requests.size>=6) throw Errors.invalidState('本轮已达到六次委派上限，请制作人确认下一步');
     this.requests.add(key);
@@ -321,7 +326,7 @@ class RoomRound {
     const unique:Order[]=[];
     const duplicates:Order[]=[];
     for (const order of orders) {
-      const key=order.roleId+'\n'+normalize(order.prompt);
+      const key=requestIdentity(order);
       if (this.requests.has(key) || seenInBatch.has(key)) { duplicates.push(order); continue; }
       seenInBatch.add(key);
       unique.push(order);

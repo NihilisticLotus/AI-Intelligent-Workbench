@@ -4,6 +4,7 @@ import type {Services} from './services';
 import {Errors} from './util';
 import {clipBytes} from './handoff/budget';
 import {hidePaths} from './long-memory';
+import {sanitizeProvenanceText} from './security/provenance';
 import {protectedTablePath,workspaceRelative} from './workspaces';
 
 type Order=RoomReply['delegates'][number];
@@ -16,6 +17,25 @@ const missing=(reason:string):Material=>({version:null,preview:'',reason});
 const fingerprint=(value:string)=>createHash('sha256').update(value).digest('hex');
 const dependencies=(job:Job)=>JSON.parse(job.needs) as string[];
 const kind=(file:string|null):PublicJob['kind']=>file?(/\.(csv|tsv)$/i.test(file)?'table':'diff'):'summary';
+
+function redactMaterialPaths(text:string,sourceKind:Input['kind']){
+  if(sourceKind==='summary')return hidePaths(text);
+  // 判断路径时忽略两侧有空白的除号和带空白的行注释符；保留实际交付的代码。
+  const probe=text.replace(/\/\/(?=[ \t])|(?<=[ \t])\/(?=[ \t])/g,' ');
+  return hidePaths(probe)===probe?text:'（已隐藏路径）';
+}
+
+/** 依赖图在登记前已验无环；同一个间接来源只复核一次。 */
+function lineage(job:Job,all:Job[]):Job[]{
+  const sources=new Set<Job>();
+  function visit(source:Job){
+    if(sources.has(source))return;
+    sources.add(source);
+    for(const key of dependencies(source))visit(all.find(item=>item.key===key)!);
+  }
+  visit(job);
+  return [...sources];
+}
 
 /** 只接受本次根拆单声明的标识。校验完整个图以后才允许创建子任务。 */
 export function namedBatch(orders:Order[],members:readonly string[],lead:string){
@@ -30,7 +50,7 @@ export function namedBatch(orders:Order[],members:readonly string[],lead:string)
       if(JSON.stringify(prior)!==JSON.stringify(normalized))throw Errors.invalidState('同一工作标识出现了不同指令');
       continue;
     }
-    const signature=JSON.stringify([order.roleId,order.prompt.normalize('NFKC').trim().toLowerCase().replace(/\s+/gu,' ')]);
+    const signature=JSON.stringify([order.roleId,order.prompt.normalize('NFKC').trim().toLowerCase().replace(/\s+/gu,' '),order.file??null,needs]);
     if(requests.has(signature))throw Errors.invalidState('重复工作使用了不同的标识');
     requests.add(signature);
     if(order.file && (workspaceRelative(order.file)!==order.file || protectedTablePath(order.file) || order.file.split('/').some(s=>s.startsWith('.'))))
@@ -82,21 +102,21 @@ export class DeliveryLedger {
     const jobs=this.jobs();
     return dependencies(job).some(key=>!jobs.find(j=>j.key===key)?.attemptId);
   }
-  private async material(job:Job,summary?:string,history?:Job[]):Promise<Material>{
+  private async material(job:Job,sources:Job[],summary?:string,history=false):Promise<Material>{
     if(!job.taskId || (!job.attemptId && summary===undefined))return missing('等待岗位交付');
     try{
-      this.checkSource(job.taskId,!!history);
       const readers=new Set([job.taskId,this.root]);
-      for(const source of history??[]){
-        if(!source.taskId)return missing('缺少历史材料的来源任务');
-        this.checkSource(source.taskId,true);
+      for(const source of sources){
+        if(!source.taskId)return missing('缺少材料的来源任务');
+        this.checkSource(source.taskId,history);
         readers.add(source.taskId);
       }
       let evidence:string,identity:string;
       if(job.file){
         const diff=await this.s.tasks.workspaceOperation(job.taskId,m=>m.fileDiff(job.taskId!,job.file!,true));
         const start=diff.patch?.indexOf('\n@@');
-        if(!diff.patch || !diff.patchHash || start==null || start<0 || diff.reviewBlockedReason || diff.file.oldPath || diff.file.status==='D' || /(?:mode |^index [^\n]+ )120000/m.test(diff.patch))
+        if(!diff.patch || !diff.patchHash || start==null || start<0 || diff.reviewBlockedReason || diff.file.oldPath || diff.file.status==='D' ||
+          /^(?:(?:new file|deleted file|new|old) mode|index [^\n]+) 120000$/m.test(diff.patch.slice(0,start)))
           return missing('文件缺失或差异无法安全引用');
         evidence=diff.patch.slice(start+1);identity=diff.patchHash;
       }else{
@@ -110,18 +130,26 @@ export class DeliveryLedger {
       for(const task of readers){
         const clean=await this.s.longMemory.historyCleaner(task);
         if(job.file && await clean(job.file)!==job.file)return missing('文件名无法安全引用');
-        evidence=hidePaths(await clean(evidence));
+        evidence=redactMaterialPaths(await clean(evidence),kind(job.file));
       }
-      const preview=clipBytes(evidence.trim(),4000);
-      if(!preview || /\*\*\*|（已隐藏路径）/.test(preview))return missing('材料脱敏后无法核对');
-      this.checkSource(job.taskId,!!history);
-      return {version:fingerprint(JSON.stringify([kind(job.file),job.file,identity,preview])),preview,reason:''};
+      // 以原 v39 规则标识来源版本，回执则保存适配器实际接收的信封正文。
+      const original=clipBytes(evidence.trim(),4000);
+      const preview=clipBytes(sanitizeProvenanceText(original),4000);
+      if(!preview.trim() || /\*\*\*|（已隐藏路径）/.test(preview))return missing('材料脱敏后无法核对');
+      if(preview!==original){
+        for(const task of readers){
+          const clean=await this.s.longMemory.historyCleaner(task);
+          if(redactMaterialPaths(await clean(preview),kind(job.file))!==preview)return missing('材料脱敏后无法核对');
+        }
+      }
+      for(const source of sources)this.checkSource(source.taskId!,history);
+      return {version:fingerprint(JSON.stringify([kind(job.file),job.file,identity,original])),preview,reason:''};
     }catch{return missing('材料不可读，请核对来源权限和工作副本');}
   }
   private async available(job:Job,all:Job[],cache:Map<string,Material>){
     const known=cache.get(job.key);
     if(known)return known;
-    let value=await this.material(job);
+    let value=await this.material(job,lineage(job,all));
     if(value.version && job.attemptId){
       const receipt=this.db.get<{inputs:string}>('SELECT inputs FROM room_inputs WHERE attempt_id=?',job.attemptId);
       for(const ref of JSON.parse(receipt?.inputs??'[]') as Input[]){
@@ -136,7 +164,7 @@ export class DeliveryLedger {
   async output(task:string,reply:RoomReply){
     const job=this.job(task);
     if(!job || reply.question)return null;
-    return this.material(job,reply.summary??'');
+    return this.material(job,lineage(job,this.jobs()),reply.summary??'');
   }
   publish(task:string,attempt:string,material:Material){
     const updated=this.db.run('UPDATE room_jobs SET attempt_id=?,version=? WHERE round_id=? AND task_id=? AND attempt_id IS NULL',
@@ -156,25 +184,26 @@ export class DeliveryLedger {
     return {inputs,contents};
   }
   claim(attempt:string,contents:{source:Input;excerpt:string}[]){
-    const inputs=contents.map(item=>item.source);
-    for(const source of inputs){
-      const row=this.db.get('SELECT 1 FROM room_jobs WHERE round_id=? AND work_key=? AND task_id=? AND attempt_id=? AND version=?',
-        this.round,source.key,source.taskId,source.attemptId,source.version);
-      if(!row)throw Errors.conflict('选用的依据已变化，请重新核对');
-      this.checkSource(source.taskId);
-    }
-    if(inputs.length)this.db.run('INSERT INTO room_inputs(attempt_id,inputs,evidence) VALUES(?,?,?)',attempt,JSON.stringify(inputs),
+    if(!contents.length)return;
+    const inputs=contents.map(item=>item.source),jobs=this.jobs(),checked=new Set<string>();
+    const check=(ref:Input)=>{
+      const source=jobs.find(job=>job.key===ref.key);
+      if(!source || source.taskId!==ref.taskId || source.attemptId!==ref.attemptId || source.version!==ref.version)
+        throw Errors.conflict('选用的依据已变化，请重新核对');
+      if(checked.has(ref.key))return;
+      checked.add(ref.key);
+      this.checkSource(ref.taskId);
+      const receipt=this.db.get<{inputs:string}>('SELECT inputs FROM room_inputs WHERE attempt_id=?',ref.attemptId);
+      for(const prior of JSON.parse(receipt?.inputs??'[]') as Input[])check(prior);
+    };
+    for(const ref of inputs)check(ref);
+    this.db.run('INSERT INTO room_inputs(attempt_id,inputs,evidence) VALUES(?,?,?)',attempt,JSON.stringify(inputs),
       JSON.stringify(contents.map(item=>({key:item.source.key,text:item.excerpt}))));
   }
   async snapshot(){
     this.owner();
     const jobs=this.jobs(),materials=new Map<string,Material>();
-    const byKey=new Map(jobs.map(job=>[job.key,job]));
-    // 同一根拆单最多六项且已验无环。历史结论沿全部前置复查授权，包括间接来源。
-    function lineage(job:Job):Job[]{
-      return [job,...dependencies(job).flatMap(key=>lineage(byKey.get(key)!))];
-    }
-    const origins=new Map(jobs.map(job=>[job.key,[...new Set(lineage(job))]]));
+    const origins=new Map(jobs.map(job=>[job.key,lineage(job,jobs)]));
     for(const job of jobs)await this.available(job,jobs,materials);
     const rows=await Promise.all(jobs.map(async job=>{
       const material=materials.get(job.key)!;
@@ -185,12 +214,15 @@ export class DeliveryLedger {
       for(const item of JSON.parse(row?.evidence??'[]') as PublicJob['excerpts']){
         const ref=inputs.find(i=>i.key===item.key);
         if(!ref || !materials.get(ref.key)?.version)continue;
-        let safe=item.text;
-        for(const id of [ref.taskId,this.root])safe=hidePaths(await (await this.s.longMemory.historyCleaner(id))(safe));
-        if(safe===item.text)excerpts.push(item);
+        // 旧回执存的是加来源信封前的原文。展示当时发给适配器的正文，保留原指纹。
+        const received=sanitizeProvenanceText(item.text);
+        let safe=received;
+        const readers=origins.get(ref.key)!.map(source=>source.taskId!);
+        for(const id of [this.root,...readers])safe=redactMaterialPaths(await (await this.s.longMemory.historyCleaner(id))(safe),ref.kind);
+        if(safe===received)excerpts.push({key:item.key,text:received});
       }
       const reviewed=!!job.attemptId&&inputs.length>0;
-      const conclusion=reviewed?(await this.material({...job,file:null},undefined,origins.get(job.key))).preview:'';
+      const conclusion=reviewed?(await this.material({...job,file:null},origins.get(job.key)!,undefined,true)).preview:'';
       return {key:job.key,title:job.title,roleId:job.roleId,needs:dependencies(job),taskId:job.taskId,attemptId:job.attemptId,
         kind:kind(job.file),file:material.version?job.file:null,version:job.version,current:material.version,preview:material.preview,reason:material.reason,inputs,
         excerpts,reviewed,conclusion,outdated:inputs.some(i=>materials.get(i.key)?.version!==i.version)};

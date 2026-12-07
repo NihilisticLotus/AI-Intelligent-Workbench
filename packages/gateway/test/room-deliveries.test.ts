@@ -3,7 +3,7 @@ import {RoleInput} from '@aic/protocol';
 import {writeFileSync} from 'node:fs';
 import path from 'node:path';
 import {getRole,saveRole} from '../src/roles';
-import {RoomLedger} from '../src/room-work';
+import {digest,RoomLedger} from '../src/room-work';
 import {openDb,SCHEMA_VERSION} from '../src/db';
 import {restoreV38} from './fixtures/schema-v31';
 import {MemorySecretStore} from '../src/secrets';
@@ -45,8 +45,11 @@ async function start(batch:Order[],lastRole?:string,ask=false){
       if(signal.aborted)return {stopReason:'cancelled'};
       if(roleId===roles[1]){
         writeFileSync(path.join(opts.cwd,'dodge.csv'),'name,frames\ndodge,8\n');
-        writeFileSync(path.join(opts.cwd,'notes.txt'),'仅在数值副本的材料');
+        writeFileSync(path.join(opts.cwd,'notes.txt'),'仅在数值副本的材料：frame\u00adCount');
         writeFileSync(path.join(opts.cwd,'restricted.csv'),'password,value\ndemo,private\n');
+        writeFileSync(path.join(opts.cwd,'frames.ts'),'export const speed = 120 / 60; // 每秒帧数\n');
+        writeFileSync(path.join(opts.cwd,'modes.txt'),'Git mode 120000 是符号链接标记\n');
+        writeFileSync(path.join(opts.cwd,'local.txt'),'/private/demo/frames.ts\n');
       }
       if(roleId===roles[2])writeFileSync(path.join(opts.cwd,'dodge.ts'),'export const frames = 8;\n');
       const reply=stage==='拆单'?{summary:'分工',delegates:batch,parallel:true}:ask && roleId===roles[1]?{question:'是否采用 8 帧？'}:{summary:roleId===roles[3]?'两份材料一致':'完成工作'};
@@ -61,6 +64,84 @@ async function start(batch:Order[],lastRole?:string,ask=false){
   const state=async()=>(await api('GET',route+'/deliveries')).json;
   return {gate,calls,round,route,state};
 }
+
+it('同岗同文案的不同文件各自交付，原样重复的一项仅派一次',async()=>{
+  const [balance,,qa]=orders() as [Order,Order,Order];
+  const notes={...balance,workKey:'notes',file:'notes.txt'};
+  const {calls,state,route}=await start([balance,notes,notes,{...qa,needs:['notes','balance']}]);
+  await vi.waitFor(async()=>expect((await api('GET',route+'/work')).json.open).toBe(false),{timeout:20000});
+  const jobs=(await state()).jobs;
+  expect(jobs.map((job:{key:string})=>job.key).sort()).toEqual(['balance','notes','qa']);
+  expect(new Set(jobs.map((job:{taskId:string})=>job.taskId)).size).toBe(3);
+  const receipt=jobs.find((job:{key:string})=>job.key==='qa');
+  expect(receipt.inputs.map((i:{key:string})=>i.key)).toEqual(['balance','notes']);
+  expect(calls.filter(c=>c.role===roles[1])).toHaveLength(2);
+  expect(calls.filter(c=>c.role===roles[3])).toHaveLength(1);
+},35000);
+
+it('界面实收摘录逐字匹配适配器实际收到的正文',async()=>{
+  const [balance,,qa]=orders() as [Order,Order,Order];
+  const {state,route,calls}=await start([{...balance,file:'notes.txt'},{...qa,needs:['balance']}]);
+  await vi.waitFor(async()=>expect((await api('GET',route+'/work')).json.open).toBe(false),{timeout:20000});
+  const receipt=(await state()).jobs.find((job:{key:string})=>job.key==='qa');
+  const prompt=calls.find(c=>c.role===roles[3])!.text;
+  const actual=JSON.parse(prompt.split('\n').find(line=>line.startsWith('[{"source":'))!)[0].excerpt;
+  expect(actual).toContain('frameCount');
+  expect(receipt.excerpts[0].text).toBe(actual);
+  const stored=gw.gw.services.db.get<{evidence:string}>('SELECT evidence FROM room_inputs WHERE attempt_id=?',receipt.attemptId)!;
+  expect(JSON.parse(stored.evidence)).toEqual([{key:'balance',text:actual}]);
+  // v39 早期回执保存了加信封前的字串，读旧库也应还原收到的正文。
+  const original=actual.replace('frameCount','frame\u00adCount');
+  const diff=await gw.gw.services.workspaces.fileDiff(receipt.inputs[0].taskId,'notes.txt',true);
+  expect(receipt.inputs[0].version).toBe(digest(JSON.stringify(['diff','notes.txt',diff.patchHash,original])));
+  gw.gw.services.db.run('UPDATE room_inputs SET evidence=? WHERE attempt_id=?',
+    JSON.stringify([{key:'balance',text:original}]),receipt.attemptId);
+  const historical=(await state()).jobs.find((job:{key:string})=>job.key==='qa');
+  expect(historical.inputs).toEqual(receipt.inputs);
+  expect(historical.excerpts[0].text).toBe(actual);
+},35000);
+
+it('中间结论在末岗排队时套用最初来源的当前脱敏规则',async()=>{
+  const s=gw.gw.services,received=testGate(),release=testGate(),acquire=s.agentSvc.acquire.bind(s.agentSvc);
+  vi.spyOn(s.agentSvc,'acquire').mockImplementation(async(...args)=>{
+    if(args[3]?.taskId && s.tasks.get(args[3].taskId).title==='核对 QA 结论'){received.open();await release.wait;}
+    return acquire(...args);
+  });
+  const {route,state,calls}=await start([...orders(),{roleId:roles[2]!,prompt:'核对 QA 结论',workKey:'audit',needs:['qa']}]);
+  try{
+    await received.wait;
+    const jobs=(await state()).jobs,source=jobs.find((j:{key:string})=>j.key==='balance');
+    const current=s.tasks.sessionSecrets.bind(s.tasks);
+    vi.spyOn(s.tasks,'sessionSecrets').mockImplementation(id=>id===source.taskId?[...current(id),'两份材料一致']:current(id));
+    const qa=(await state()).jobs.find((j:{key:string})=>j.key==='qa');
+    expect(qa.conclusion).toBe('');
+    expect(qa.preview).toBe('');
+  }finally{release.open();}
+  await vi.waitFor(async()=>expect((await api('GET',route+'/work')).json.attempts.some((a:{state:string})=>a.state==='blocked')).toBe(true),{timeout:10000});
+  expect(calls.filter(c=>c.text.includes('"topic":"核对 QA 结论"'))).toHaveLength(0);
+  await api('POST','/tasks/'+root+'/room/stop');
+},35000);
+
+it('末岗认领前停用间接来源，恢复后只派发一次',async()=>{
+  const s=gw.gw.services,role=getRole(s.db,roles[1]!),original=RoomLedger.prototype.claim;
+  let stopped=false;
+  vi.spyOn(RoomLedger.prototype,'claim').mockImplementation(function(this:RoomLedger,attempt,...args){
+    if(!stopped && s.tasks.get(attempt.taskId).title==='核对 QA 结论'){
+      stopped=true;saveRole(s.db,{...role,enabled:false},role.id);
+    }
+    original.call(this,attempt,...args);
+  });
+  const {route,calls,round}=await start([...orders(),{roleId:roles[2]!,prompt:'核对 QA 结论',workKey:'audit',needs:['qa']}]);
+  await vi.waitFor(async()=>expect((await api('GET',route+'/work')).json.attempts.some((a:{state:string})=>a.state==='blocked')).toBe(true),{timeout:20000});
+  const attempt=(await api('GET',route+'/work')).json.attempts.find((a:{state:string})=>a.state==='blocked');
+  expect(calls.filter(c=>c.text.includes('"topic":"核对 QA 结论"'))).toHaveLength(0);
+  expect(s.db.get('SELECT 1 FROM room_inputs WHERE attempt_id=?',attempt.id)).toBeUndefined();
+  saveRole(s.db,role,role.id);
+  expect((await api('POST',route+'/work/'+attempt.taskId+'/resume',{requestId:'复核后续办',revision:attempt.revision,attemptId:attempt.id})).status).toBe(200);
+  await vi.waitFor(async()=>expect((await api('GET',route+'/work')).json.open).toBe(false),{timeout:15000});
+  expect(calls.filter(c=>c.text.includes('"topic":"核对 QA 结论"'))).toHaveLength(1);
+  expect(s.db.get<{n:number}>('SELECT count(*) n FROM room_inputs i JOIN room_attempts a ON a.id=i.attempt_id WHERE a.task_id=? AND a.round_id=?',attempt.taskId,round)?.n).toBe(1);
+},50000);
 
 it('内置演示 Agent 从普通主理人入口完成具名岗位验版',async()=>{
   const created=await api('POST','/rooms',{projectId:project.id,title:'离线验版',roleIds:roles,leadId:roles[0]});
@@ -99,6 +180,11 @@ it('一支交付一支请示后重启，只消费新尝试，迟到的旧报告�
   },{timeout:15000});
   const original=gw,code=(await state()).jobs.find((j:{key:string})=>j.key==='code');
   const q=(await api('GET',route+'/work')).json.questions[0];
+  // 已发布 v39 的具名任务曾以岗位和文案生成 request_key。保留旧值验证原任务恢复。
+  for(const job of (await state()).jobs.filter((j:{taskId:string|null})=>j.taskId)){
+    original.gw.services.db.run('UPDATE task_links SET request_key=? WHERE task_id=?',
+      digest(job.roleId+'\n'+job.title),job.taskId);
+  }
   await original.gw.close();
   gw=await startGw({secretStore:new MemorySecretStore()},original.dataDir);
   try{
@@ -158,9 +244,9 @@ it.each(['自依赖','间接环','跨轮标识','同标识冲突'])('整批拒�
   expect(gw.gw.services.db.get<{n:number}>('SELECT count(*) AS n FROM task_links WHERE round_id=?',round)!.n).toBe(0);
 },20000);
 
-it.each(['缺文件','含受保护内容'])('%s 的材料保持不可读，QA 不会启动',async scenario=>{
+it.each(['缺文件','含受保护内容','含本机路径'])('%s 的材料保持不可读，QA 不会启动',async scenario=>{
   const batch=orders();
-  batch[0]!.file=scenario==='缺文件'?'missing.csv':'restricted.csv';
+  batch[0]!.file=scenario==='缺文件'?'missing.csv':scenario==='含本机路径'?'local.txt':'restricted.csv';
   const {route,calls,state}=await start(batch);
   await vi.waitFor(async()=>expect((await api('GET',route+'/work')).json.attempts.some((a:{state:string})=>a.state==='blocked')).toBe(true),{timeout:25000});
   const job=(await state()).jobs.find((j:{key:string})=>j.key==='balance');
@@ -168,6 +254,16 @@ it.each(['缺文件','含受保护内容'])('%s 的材料保持不可读，QA �
   expect(calls.filter(c=>c.role===roles[3])).toHaveLength(0);
   expect((await api('POST','/tasks/'+root+'/room/stop')).status).toBe(200);
 },35000);
+
+it.each([['frames.ts','120 / 60'],['modes.txt','mode 120000']])('普通文件 %s 中的语法不会阻止交付',async(file,expected)=>{
+  const [balance,,qa]=orders() as [Order,Order,Order];
+  const {route,calls}=await start([{...balance,file},{...qa,needs:['balance']}]);
+  await vi.waitFor(async()=>{
+    const work=(await api('GET',route+'/work')).json;
+    expect(!work.open||work.attempts.some((a:{state:string})=>a.state==='blocked')).toBe(true);
+  },{timeout:15000});
+  expect(calls.find(c=>c.role===roles[3])?.text).toContain(expected);
+},22000);
 
 it('排队中换版先阻止派发，电脑选定新版本后才按指纹继续',async()=>{
   const s=gw.gw.services,acquire=s.agentSvc.acquire.bind(s.agentSvc),entered=testGate(),release=testGate();
@@ -190,6 +286,7 @@ it('排队中换版先阻止派发，电脑选定新版本后才按指纹继续'
   expect((await api('POST',select,{...body,previous:'0'.repeat(64)})).status).toBe(409);
   expect((await api('POST',select,body)).status).toBe(200);
   const attempt=(await api('GET',route+'/work')).json.attempts.find((a:{state:string})=>a.state==='blocked');
+  expect(s.tasks.get(attempt.taskId).status).toBe('paused');
   expect((await api('POST',route+'/work/'+attempt.taskId+'/resume',{attemptId:attempt.id,revision:attempt.revision,requestId:'继续验版'})).status).toBe(200);
   await vi.waitFor(async()=>expect((await state()).jobs.find((j:{key:string})=>j.key==='qa').reviewed).toBe(true),{timeout:15000});
   const qa=calls.filter(c=>c.role===roles[3]);expect(qa).toHaveLength(1);expect(qa[0]!.text).toContain('dodge,6');

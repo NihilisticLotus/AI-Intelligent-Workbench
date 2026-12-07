@@ -89,8 +89,10 @@ export class RoomLedger {
   }
   blockIfReady(id:string,reason:string){
     return this.db.tx(()=>{
-      const updated=this.db.run("UPDATE room_attempts SET state='blocked',reason=?,revision=revision+1 WHERE id=? AND state='ready'",reason,id);
-      if(!updated.changes)return false;
+      const blocked=this.db.get<{task_id:string}>("UPDATE room_attempts SET state='blocked',reason=?,revision=revision+1 WHERE id=? AND state='ready' RETURNING task_id",reason,id);
+      if(!blocked)return false;
+      if(blocked.task_id!==this.roomId && this.db.get("SELECT 1 FROM tasks WHERE id=? AND status IN ('draft','waiting','queued','review','failed')",blocked.task_id))
+        this.s.tasks.roomStatus(blocked.task_id,'paused');
       this.pause(reason);
       this.changed();
       return true;

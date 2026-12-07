@@ -47,7 +47,7 @@
 | [acceptance/review-turn-tables.md](acceptance/review-turn-tables.md) | 最近完成轮、累计改动和配表只读预览的桌面及配对窄屏验收 |
 | [acceptance/workbench-review-2026-12-01.md](acceptance/workbench-review-2026-12-01.md) | 全工作台复审、问题单、冻结源码门禁与配对窄屏 Edge 证据 |
 | [acceptance/step-2.8a.md](acceptance/step-2.8a.md) | 岗位请示、原任务续办、争答及中断恢复的离线与 Edge 验收 |
-| [acceptance/step-2.8b.md](acceptance/step-2.8b.md) | 岗位前置、版本选择、实收材料和过时结论的离线与 Edge 验收 |
+| [acceptance/step-2.8b.md](acceptance/step-2.8b.md) | 岗位前置、版本选择及旧结论验收。[独立复审](acceptance/step-2.8b.md#独立复审)覆盖同岗多文件、多级来源和重连。 |
 | [acceptance/step-2.7.md](acceptance/step-2.7.md) | 日历、文件触发、白名单审批和任务回查的离线与 Edge 验收 |
 | [acceptance/workbench-b.md](acceptance/workbench-b.md) | 工作副本预览、执行复核、跨项目原任务、长会话与待办恢复；离线与配对 Edge 验收 |
 | [acceptance/step-2.6.md](acceptance/step-2.6.md) | 三种发言规则、权限继承、父任务取消、侧聊隔离及独立复审的离线浏览器证据 |
@@ -185,3 +185,9 @@
 - [ISSUE-0255 选版与续办提交顺序](issues/ISSUE-0255-room-version-selection-in-flight.md)
 - [ISSUE-0256 依据更新后保留原结论](issues/ISSUE-0256-room-review-original-conclusion.md)
 - [ISSUE-0257 回收来源副本后的历史结论](issues/ISSUE-0257-room-recycled-evidence.md)
+- [ISSUE-0258 同岗同文案的不同交付被整批拒绝](issues/ISSUE-0258-room-named-job-identity.md)
+- [ISSUE-0259 实收摘录与适配器收到的文本不一致](issues/ISSUE-0259-room-received-text.md)
+- [ISSUE-0260 多级结论的预览和派发遗漏间接来源](issues/ISSUE-0260-room-transitive-sources.md)
+- [ISSUE-0261 重连复核完成前重新显示了旧材料](issues/ISSUE-0261-room-delivery-reconnect.md)
+- [ISSUE-0262 普通代码的除法和说明文字被误判为不可交付](issues/ISSUE-0262-room-diff-evidence.md)
+- [ISSUE-0263 等待选版的 QA 在任务列表显示失败](issues/ISSUE-0263-room-blocked-task-status.md)

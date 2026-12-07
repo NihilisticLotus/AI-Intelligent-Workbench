@@ -263,3 +263,9 @@
 | [ISSUE-0255](ISSUE-0255-room-version-selection-in-flight.md) | 选版尚在保存时可以提前续办 | fixed | 浏览器验收 | 2026-12-07 | 2026-12-07 |
 | [ISSUE-0256](ISSUE-0256-room-review-original-conclusion.md) | 依据更新后需保留当时的 QA 结论 | fixed | 交付验收 | 2026-12-07 | 2026-12-07 |
 | [ISSUE-0257](ISSUE-0257-room-recycled-evidence.md) | 来源副本回收后仍需提供已核对的原结论 | fixed | 交付验收 | 2026-12-07 | 2026-12-07 |
+| [ISSUE-0258](ISSUE-0258-room-named-job-identity.md) | 同岗同文案的不同交付被整批拒绝 | fixed | 独立复审 | 2026-12-07 | 2026-12-07 |
+| [ISSUE-0259](ISSUE-0259-room-received-text.md) | 实收摘录与适配器收到的文本不一致 | fixed | 独立复审 | 2026-12-07 | 2026-12-07 |
+| [ISSUE-0260](ISSUE-0260-room-transitive-sources.md) | 多级结论的预览和派发遗漏间接来源 | fixed | 独立复审 | 2026-12-07 | 2026-12-07 |
+| [ISSUE-0261](ISSUE-0261-room-delivery-reconnect.md) | 重连复核完成前重新显示了旧材料 | fixed | 独立复审 | 2026-12-07 | 2026-12-07 |
+| [ISSUE-0262](ISSUE-0262-room-diff-evidence.md) | 普通代码的除法和说明文字被误判为不可交付 | fixed | 独立复审 | 2026-12-07 | 2026-12-07 |
+| [ISSUE-0263](ISSUE-0263-room-blocked-task-status.md) | 等待选版的 QA 在任务列表显示失败 | fixed | 独立复审 | 2026-12-07 | 2026-12-07 |

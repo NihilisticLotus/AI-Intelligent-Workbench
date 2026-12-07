@@ -1,5 +1,7 @@
-/** 从当前库还原 v36 测试样本，同时移除 v37 的账本与规则。 */
-export const restoreV36 = 'DROP TABLE automation_runs; DROP TABLE automation_rules; PRAGMA user_version=36;';
+/** 逐层还原旧库，保留旧任务、委派与自动化账本。 */
+export const restoreV37 = `DROP TABLE room_progress; DROP TABLE room_work_receipts; DROP TABLE room_questions;
+  DROP TABLE room_attempts; DROP TABLE team_rounds; DROP INDEX team_request; ALTER TABLE task_links DROP COLUMN request_key; PRAGMA user_version=37;`;
+export const restoreV36 = restoreV37 + 'DROP TABLE automation_runs; DROP TABLE automation_rules; PRAGMA user_version=36;';
 
 /** 创建旧版本迁移样本时，移除后续结构，保留真实 v31 任务和事件。 */
 export const restoreV31 = restoreV36 + `

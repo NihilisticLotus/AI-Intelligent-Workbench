@@ -61,6 +61,8 @@ export const accessPromptStore = createStore<AccessPrompt[]>([]);
 export const lanSuspendedSeq = createStore(0);
 export const pairingUsedSeq = createStore(0);
 export const attentionVersion = createStore(0);
+export const roomWorkVersion = createStore(0);
+export const roomQuestionTarget = createStore<{roomId:string;roundId:string;questionId?:string}|null>(null);
 export const dismissAccessPrompt = (id: string) => accessPromptStore.set((items) => items.filter(({ request }) => request.id !== id));
 const set = (fn: (s: AppState) => AppState) => appStore.set(fn);
 
@@ -100,7 +102,7 @@ export async function notifyPendingAttention(approvals: Set<string>, rooms: Set<
     const approval = item.kind !== 'room_question';
     if (item.kind === 'automation') {
       if (!automationRuns.has(item.runId)) continue;
-    } else if (item.approvalId ? !approvals.has(item.approvalId) : !rooms.has(item.taskId)) continue;
+    } else if (item.approvalId ? !approvals.has(item.approvalId) : !rooms.has(item.questionId??item.taskId)) continue;
     const subject = [item.roleName, item.taskTitle].filter(Boolean).join(' · ');
     const title = (approval ? '有审批等你处理' : '岗位需要你决定') + (subject ? ' · ' + subject : '');
     announce(title + '：' + item.summary);
@@ -114,6 +116,7 @@ export function openAttentionItem(item: AttentionItem) {
     return;
   }
   setPref('workView', 'chat');
+  if(item.kind==='room_question' && item.roomId && item.roundId)roomQuestionTarget.set(()=>({roomId:item.roomId!,roundId:item.roundId!,questionId:item.questionId}));
   navigate({ page: 'task', taskId: item.taskId });
   if (item.approvalId) requestFocusApproval(item.approvalId);
 }
@@ -128,6 +131,10 @@ function sideEffects(before: AppState, batch: EventEnvelope[]) {
   const rooms = new Set<string>();
   const automationRuns = new Set<string>();
   for (const ev of batch) {
+    if(ev.type==='room.work_changed'){
+      roomWorkVersion.set(n=>n+1);
+      attentionVersion.set(n=>n+1);
+    }
     if (ev.type === 'automation.changed') {
       attentionVersion.set(v => v + 1);
       if (ev.data.pending && ev.data.runId) automationRuns.add(ev.data.runId);
@@ -151,7 +158,7 @@ function sideEffects(before: AppState, batch: EventEnvelope[]) {
       attentionVersion.set((v) => v + 1);
     }
     if (ev.type === 'session.notice' && ev.taskId && ev.data.text.startsWith('待你决定：')) {
-      rooms.add(ev.taskId);
+      rooms.add(ev.data.id??ev.taskId);
       attentionVersion.set((v) => v + 1);
     }
     if (ev.type === 'task.updated' && ev.taskId && appStore.get().tasks[ev.taskId]?.roomId === ev.taskId) {

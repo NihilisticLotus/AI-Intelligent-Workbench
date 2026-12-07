@@ -63,7 +63,7 @@ export function useRoomHistory(id:string) {
     lastConn.current=conn;
   },[conn,read]);
   useLayoutEffect(()=>{
-    if(!page||!ref.current)return;
+    if(!page||!ref.current||ref.current.querySelector('.team-work :focus'))return;
     if(position.current) restoreReading(ref.current,position.current);
     else ref.current.scrollTop=ref.current.scrollHeight;
   },[page]);

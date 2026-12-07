@@ -1,6 +1,8 @@
 import { useState } from 'react';
-import { Role, Room, type RoomTurn, type Task } from '@aic/protocol';
-import { api, putTask, useApp, useRemoteAccess } from '../state/app';
+import { FeatureKey, Role, Room, type RoomTurn, type Task } from '@aic/protocol';
+import { api, putTask, roomQuestionTarget, useApp, useRemoteAccess } from '../state/app';
+import { useStore } from '../state/store';
+import { TeamWorkPanel } from './room-work';
 import { navigate } from '../state/ui';
 import { setPref } from '../state/prefs';
 import { openChanges } from '../state/details';
@@ -46,7 +48,10 @@ export function RoomView({children,...props}:ComponentProps<typeof Composer>&{ch
   const [mode,setMode]=useState<RoomTurn['mode']>('lead'),[split,setSplit]=useState(false),[target,setTarget]=useState('');
   const remote=useRemoteAccess();
   const approvals=useApp(s=>s.approvals), tasks=useApp(s=>s.tasks);
-  const running=page?.current?.state==='running' || ['running','waiting','queued'].includes(props.task.status);
+  const supportsWork=useApp(s=>!!s.hello?.features[FeatureKey.RoomWork]);
+  const focus=useStore(roomQuestionTarget,value=>value?.roomId===id?value:null);
+  const selectedRound=focus?.roundId??page?.current?.workRound;
+  const running=page?.current?.workOpen || page?.current?.state==='running' || ['running','waiting','queued'].includes(props.task.status);
   const name=(id:string)=>room?.members.find(r=>r.id===id)?.name??'岗位';
   const stateLabel={running:'进行中',done:'已完成',paused:'待制作人处理',cancelled:'已停止'};
   return <><div className="room-history" aria-label="讨论记录" onScroll={history.remember} ref={history.ref}>
@@ -61,7 +66,10 @@ export function RoomView({children,...props}:ComponentProps<typeof Composer>&{ch
           <button type="button" className="btn sm" onClick={()=>{setPref('workView','chat');openChanges(c.taskId,'');navigate({page:'task',taskId:c.taskId});}}>查看改动</button>
         </div>)}</details>}
       {round.note&&<p role="status">{round.note}</p>}
-      </>}/></article>)}
+      </>}/>
+      {supportsWork&&entry.team&&selectedRound!==entry.round.id&&<button className="btn sm" onClick={()=>roomQuestionTarget.set(()=>({roomId:id,roundId:entry.round.id}))}>查看本轮工作</button>}
+      </article>)}
+    {supportsWork&&selectedRound&&<TeamWorkPanel key={selectedRound} root={id} roundId={selectedRound} name={name} questionId={focus?.questionId}/>}
     {page?.after!=null && <div className="history-tools"><button className="btn sm" disabled={history.busy} onClick={()=>void history.read('after')}>加载较新讨论</button><button className="btn sm" onClick={()=>void history.read('latest')}>回到最新讨论</button></div>}
     {Object.values(approvals).filter(a=>a.status==='pending'&&tasks[a.taskId]?.roomId===id).map(a=><ApprovalCard key={a.id} task={tasks[a.taskId]!} approval={a} resolvedInLog={null}/>)}
     {error&&<p role="alert">{error} <button className="btn" onClick={refresh}>重试</button></p>}
@@ -74,6 +82,7 @@ export function RoomView({children,...props}:ComponentProps<typeof Composer>&{ch
     {running&&<button className="btn" disabled={remote} onClick={()=>void api.request('POST',path+'/stop').then(refresh).catch(e=>setError(formatApiError(e)))}>停止讨论</button>}
   </div>{children}<Composer key={id} {...props} roomBlocked={!room||running||remote} sendRoom={async text=>{
     await api.request('POST',path,{query:{recent:1},parse:Room,body:{text,mode,split:mode==='lead'&&split,...(mode==='mention'?{targetId:target||room?.leadId}:{})}});
+    roomQuestionTarget.set(target=>target?.roomId===id?null:target);
     await history.read('latest');refresh();
   }}/></>;
 }

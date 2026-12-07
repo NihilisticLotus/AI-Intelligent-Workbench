@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { CreateRoom, RoomTurn, SideQuestion, RoomHistoryQuery, RoomSectionQuery } from '@aic/protocol';
+import { AnswerQuestion, RoomResume, RoomWorkQuery, CreateRoom, RoomTurn, SideQuestion, RoomHistoryQuery, RoomSectionQuery } from '@aic/protocol';
 import type { Services } from '../services';
 import { Rooms } from '../rooms';
 import { SideChat } from '../side-chat';
@@ -11,6 +11,16 @@ import { requireLocal } from './access-guard';
 export function roomRoutes(s:Services) {
   const routes=new Hono<Env>(), rooms=new Rooms(s), side=new SideChat(s);
   s.tasks.roomLifecycle=rooms;
+  routes.get('/tasks/:id/room/rounds/:round/work',c=>c.json(rooms.ledger(c.req.param('id'),c.req.param('round')).snapshot(parseQuery(c,RoomWorkQuery))));
+  routes.post('/tasks/:id/room/rounds/:round/questions/:question/answer',async c=>{
+    const body=await readBody(c,AnswerQuestion);
+    return c.json(await rooms.ledger(c.req.param('id'),c.req.param('round')).answer(c.req.param('question'),body,c.get('device').id));
+  });
+  routes.post('/tasks/:id/room/rounds/:round/work/:task/resume',async c=>{
+    requireLocal(c,'请在电脑上核对并继续原任务');
+    const body=await readBody(c,RoomResume);
+    return c.json(rooms.ledger(c.req.param('id'),c.req.param('round')).resume(c.req.param('task'),body,c.get('device').id));
+  });
   routes.post('/rooms',async c=>{
     requireLocal(c,'请在这台电脑上按岗位创建讨论室');
     return c.json(await rooms.create(await readBody(c,CreateRoom)),201);

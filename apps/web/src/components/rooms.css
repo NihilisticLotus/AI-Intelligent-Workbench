@@ -17,3 +17,8 @@ dialog.side-chat { margin: 0 0 0 auto; width: min(440px,100vw); height: 100%; ma
   dialog.side-chat { margin: auto 0 0; height: min(86dvh,800px); width: 100%; max-width: 100vw; }
   .room-options { gap: var(--sp-2); }
 }
+.team-work { display: grid; gap: .5rem; min-width: 0; overflow-wrap: anywhere; }
+.room-question { display: grid; gap: .45rem; padding: .75rem; border: 1px solid var(--line); border-radius: .5rem; }
+.room-question label { display: grid; gap: .25rem; }
+.room-question textarea, .room-question select { width: 100%; min-width: 0; }
+.room-question button { justify-self: start; }

@@ -458,6 +458,26 @@ const MIGRATIONS: string[] = [
    CREATE INDEX idx_automation_clock_dispatch ON automation_runs(at DESC) WHERE source IN ('schedule','catchup') AND occurrence_key GLOB 'schedule:*';
    CREATE UNIQUE INDEX idx_automation_one_pending ON automation_runs(rule_id) WHERE status='pending';
    CREATE INDEX idx_automation_pending ON automation_runs(status,at);`,
+  // v38：业务请示、执行尝试和原轮续办。旧轮次保持可读。
+  `CREATE TABLE team_rounds(round_id TEXT PRIMARY KEY REFERENCES room_rounds(id) ON DELETE CASCADE,
+     room_id TEXT NOT NULL REFERENCES rooms(task_id) ON DELETE CASCADE, open INTEGER NOT NULL DEFAULT 1,
+     stopping INTEGER NOT NULL DEFAULT 0, stalled INTEGER NOT NULL DEFAULT 0);
+   CREATE UNIQUE INDEX team_open ON team_rounds(room_id) WHERE open=1;
+   ALTER TABLE task_links ADD COLUMN request_key TEXT;
+   CREATE UNIQUE INDEX team_request ON task_links(round_id,request_key) WHERE request_key IS NOT NULL;
+   CREATE TABLE room_attempts(id TEXT PRIMARY KEY,round_id TEXT NOT NULL REFERENCES team_rounds(round_id) ON DELETE CASCADE,
+     task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,role_id TEXT NOT NULL,stage TEXT NOT NULL,
+     previous_id TEXT REFERENCES room_attempts(id),state TEXT NOT NULL,revision INTEGER NOT NULL DEFAULT 1,
+     reply TEXT,reason TEXT NOT NULL DEFAULT '',input_hash TEXT,settled INTEGER NOT NULL DEFAULT 0);
+   CREATE UNIQUE INDEX team_stage ON room_attempts(task_id,round_id,stage) WHERE previous_id IS NULL;
+   CREATE UNIQUE INDEX team_next ON room_attempts(previous_id) WHERE previous_id IS NOT NULL;
+   CREATE INDEX team_attempt_round ON room_attempts(round_id);
+   CREATE TABLE room_questions(id TEXT PRIMARY KEY,attempt_id TEXT NOT NULL UNIQUE REFERENCES room_attempts(id) ON DELETE CASCADE,
+     text TEXT NOT NULL,options TEXT NOT NULL,state TEXT NOT NULL,answer TEXT,revision INTEGER NOT NULL DEFAULT 1,created_at INTEGER NOT NULL);
+   CREATE TABLE room_work_receipts(round_id TEXT NOT NULL REFERENCES team_rounds(round_id) ON DELETE CASCADE,
+     device_id TEXT NOT NULL,request_id TEXT NOT NULL,signature TEXT NOT NULL,result TEXT NOT NULL,PRIMARY KEY(round_id,device_id,request_id));
+   CREATE TABLE room_progress(round_id TEXT NOT NULL REFERENCES team_rounds(round_id) ON DELETE CASCADE,
+     key TEXT NOT NULL,result TEXT,PRIMARY KEY(round_id,key));`,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

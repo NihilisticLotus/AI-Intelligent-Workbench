@@ -26,6 +26,10 @@ export function roomPage(db:Db,room:RoomHistoryPage['room'],query:RoomHistoryQue
   const current=db.get<NonNullable<RoomHistoryPage['current']>>(
     'SELECT rowid AS seq,state,substr(note,1,500) AS note FROM room_rounds WHERE room_id=? ORDER BY rowid DESC LIMIT 1',taskId)??null;
   let bytes=Buffer.byteLength(JSON.stringify({room,current}))+256;
+  if(current){
+    const team=db.get<{round_id:string;open:number}>('SELECT r.round_id,r.open FROM team_rounds r JOIN room_rounds rr ON rr.id=r.round_id WHERE rr.rowid=?',current.seq);
+    if(team){current.workRound=team.round_id;current.workOpen=!!team.open;}
+  }
   for (const meta of metas) {
     const summary:Round={id:meta.id,text:meta.text,mode:meta.mode,state:meta.state,note:'',posts:[],children:[]};
     let entry={seq:meta.seq,round:summary,abbreviated:true};
@@ -38,7 +42,8 @@ export function roomPage(db:Db,room:RoomHistoryPage['room'],query:RoomHistoryQue
     }
     const size=Buffer.byteLength(JSON.stringify(entry))+1;
     if (bytes+size>maxBytes && entries.length) break;
-    bytes+=size;entries.push(entry);
+    bytes+=size;
+    entries.push(db.get('SELECT 1 FROM team_rounds WHERE round_id=?',meta.id)?{...entry,team:true}:entry);
   }
   if (!forward) entries.reverse();
   const first=entries[0]?.seq, last=entries.at(-1)?.seq;

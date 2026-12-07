@@ -435,6 +435,7 @@ export async function buildAttentionSummary(s: Services) {
     LEFT JOIN json_each(r.members) member ON member.value ->> '$.id'=json_extract(rr.posts,'$[#-1].roleId')
     LEFT JOIN workspace_operations op ON op.task_id=t.id
     WHERE rr.state='paused' AND json_extract(rr.posts,'$[#-1].kind')='question'
+      AND NOT EXISTS(SELECT 1 FROM team_rounds WHERE round_id=rr.id)
       AND t.status NOT IN ('merged','discarded')
       AND COALESCE(json_extract(op.record_json,'$.state'),'') NOT IN ('applied','merged','rolled_back','discarded')
     ORDER BY t.updated_at DESC, rr.rowid DESC
@@ -444,12 +445,18 @@ export async function buildAttentionSummary(s: Services) {
     roleName: null, projectId: run.projectId, ruleId: run.ruleId, runId: run.id,
     taskTitle: run.ruleName, summary: run.message, createdAt: run.at,
   }));
-  const items = [...approvals, ...automationApprovals, ...questions];
+  const teamQuestions=s.db.all<AttentionItem>(`SELECT 'room_question:'||q.id AS id,'room_question' AS kind,
+    r.room_id AS taskId,r.room_id AS roomId,r.round_id AS roundId,q.id AS questionId,NULL AS approvalId,
+    json_extract(t.role_config,'$.name') AS roleName,root.title AS taskTitle,q.text AS summary,q.created_at AS createdAt
+    FROM room_questions q JOIN room_attempts a ON a.id=q.attempt_id JOIN team_rounds r ON r.round_id=a.round_id
+    JOIN tasks t ON t.id=a.task_id JOIN tasks root ON root.id=r.room_id
+    WHERE r.open=1 AND r.stopping=0 AND q.state='pending' ORDER BY q.created_at,q.rowid`);
+  const items = [...approvals, ...automationApprovals, ...questions,...teamQuestions];
   const redact = await redactorFor(s.secrets, items.map(i => [i.roleName, i.taskTitle, i.summary].join('\n')).join('\n'));
   const clean = (text: string) => hidePaths(redact.text(text));
   return AttentionSummary.parse({
     items: items.map(i => ({ ...i, roleName: i.roleName && clean(i.roleName), taskTitle: clean(i.taskTitle),
       summary: clean(i.summary.replace(/^岗位需要制作人决定：/, '')).slice(0, 200) })),
-    approvalCount: approvals.length + automationApprovals.length, questionCount: questions.length,
+    approvalCount: approvals.length + automationApprovals.length, questionCount: questions.length+teamQuestions.length,
   });
 }

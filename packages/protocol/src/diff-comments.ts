@@ -121,6 +121,8 @@ const attentionFields = z.object({
   id: z.string().min(1).max(160),
   roomId: id.nullable(),
   approvalId: id.nullable(),
+  questionId: id.optional(),
+  roundId: id.optional(),
   roleName: z.string().nullable(),
   taskTitle: z.string(),
   summary: z.string(),

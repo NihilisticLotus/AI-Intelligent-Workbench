@@ -147,7 +147,10 @@ class SlotBusyError extends Error {
   constructor() { super('并发已满'); this.name = 'SlotBusyError'; }
 }
 
+type RoomTurnHooks = {check:()=>void; claim:()=>void; settled:()=>void};
+
 export class TaskService {
+  private roomAdmissions=new Map<string,RoomTurnHooks & {denied?:AppError}>();
   private readonly stopping = new AbortController();
   private readonly turnPathSecrets: (content:string) => Promise<string[]>;
   readonly memory: TaskMemory;
@@ -180,12 +183,28 @@ export class TaskService {
     return !!this.db.get('SELECT task_id FROM rooms WHERE task_id=? UNION ALL SELECT task_id FROM task_links WHERE task_id=?',id,id);
   }
   roomStatus(id:string,status:'paused'|'review'|'waiting') { this.setStatus(id,status); }
-  async roomTurn(id:string, text:string, automatic:boolean) {
-    await this.prompt(id,text,[],undefined,{},undefined,undefined,automatic?'delegated':'manual',true);
-    await this.taskTurns.get(id);
-    // 主理人等待子岗位期间交还进程名额，同一 Agent 并发为 1 也可以完成会审。
-    await this.dropRuntime(id,'讨论发言结束');
-    if (this.get(id).status!=='review') throw Errors.invalidState('岗位回合未完成，请查看任务中的审批或错误记录');
+  async roomTurn(id:string, text:string, automatic:boolean, hooks?:RoomTurnHooks) {
+    const admission=hooks?{...hooks,denied:undefined as AppError|undefined}:undefined;
+    if(admission)this.roomAdmissions.set(id,admission);
+    try{
+      await this.prompt(id,text,[],undefined,{},undefined,undefined,automatic?'delegated':'manual',true);
+      await this.taskTurns.get(id);
+      // 主理人等待子岗位期间交还进程名额，同一 Agent 并发为 1 也可以完成会审。
+      await this.dropRuntime(id,'讨论发言结束');
+      admission?.settled();
+      if(admission?.denied)throw admission.denied;
+      if (this.get(id).status!=='review') throw Errors.invalidState('岗位回合未完成，请查看任务中的审批或错误记录');
+    }finally{if(admission)this.roomAdmissions.delete(id);}
+  }
+  private checkTurnAdmission(id:string,source:TaskSource){
+    const admission=this.roomAdmissions.get(id);
+    try{
+      admission?.check();
+      this.monitor?.assertCanStartTurn(this.getRow(id).agent,source,undefined,id);
+    }catch(error){
+      if(admission&&error instanceof AppError)admission.denied=error;
+      throw error;
+    }
   }
   private changeJobs = new Set<Promise<void>>();
   /** 这一轮里有审批超时：回合结束后任务暂停（不进入待验收） */
@@ -896,6 +915,10 @@ export class TaskService {
         rt.closing = false; this.independentRuntime?.requireReview(taskId);
         throw Errors.invalidState('独立会话未可靠收尾，请先核对中断记录');
       }
+      if(this.roomAdmissions.has(taskId) && !rt.conn.isClosed?.()){
+        rt.closing=false;
+        throw Errors.invalidState('岗位会话停止结果待核对');
+      }
     }
     rt.release();
     this.endSession(taskId, rt.sessionId, reason);
@@ -1163,7 +1186,7 @@ export class TaskService {
         if (abort.signal.aborted) throw new AbortError();
         this.setStatus(taskId, 'running');
       }
-      this.monitor?.assertCanStartTurn(this.getRow(taskId).agent, triggerSource, undefined, taskId);
+      this.checkTurnAdmission(taskId,triggerSource);
       this.turnActivity.set(taskId, { startedAt: now(), action: '正在准备运行' });
       if (this.getRow(taskId).workspace_kind === 'copy' && this.workspaces) {
         await this.workspaces.snapshot(taskId, '回合开始前'); this.syncWorkspace(taskId); snapshotStarted = true; void this.refreshChanges(taskId);
@@ -1174,7 +1197,7 @@ export class TaskService {
       const inline = !handoff && await this.workspaces?.artifactConflicts(taskId,'.aic/TASK.md');
       const promptText = inline ? (await this.taskSummaryText(taskId))+'\n## 本轮用户消息\n\n'+text : text;
       if (abort.signal.aborted) throw new AbortError();
-      this.monitor?.assertCanStartTurn(this.getRow(taskId).agent, triggerSource, undefined, taskId);
+      this.checkTurnAdmission(taskId,triggerSource);
       this.turnActivity.set(taskId, { startedAt: now(), action: '正在处理任务' }); this.emitUpdated(taskId);
       rt.lastActive = now();
       this.activity.set(taskId, now());
@@ -1201,6 +1224,7 @@ export class TaskService {
         }, Math.min(1000, this.noResponseNoticeMs, this.noResponseCancelMs));
         watchdog.unref?.();
       });
+      this.roomAdmissions.get(taskId)?.claim();
       delivered = true;
       const prompt = this.promptRuntime(rt, { ...(handoff?.input ?? {text:promptText}), attachments }, abort.signal);
       let r: Awaited<typeof prompt>;

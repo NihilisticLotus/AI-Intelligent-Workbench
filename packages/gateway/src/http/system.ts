@@ -71,6 +71,7 @@ export function systemRoutes(s: Services) {
         [FeatureKey.RoleLearning]: true,
         [FeatureKey.TaskMemory]: true,
         [FeatureKey.Lan]: true,
+        [FeatureKey.RoomWork]: true,
         [FeatureKey.SideChat]: true,
         [FeatureKey.AgentToggle]: true,
         [FeatureKey.Drafts]: true,

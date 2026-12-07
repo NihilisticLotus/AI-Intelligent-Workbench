@@ -4,8 +4,10 @@ import { getRole } from './roles';
 import { clipBytes } from './handoff/budget';
 import { taskFiles } from './task-files';
 import { readRoomRound } from './room-history';
-import { Errors, newId } from './util';
+import { AppError, Errors, newId } from './util';
 import { wrapProvenance } from './security/provenance';
+import { RoomLedger, digest } from './room-work';
+import { hidePaths } from './long-memory';
 
 type Round = Room['rounds'][number];
 type Post = Round['posts'][number];
@@ -23,7 +25,25 @@ export function decodeRoomReply(raw:string):RoomReply {
 export class Rooms {
   private active=new Map<string,RoomRound>();
   constructor(private s:Services) {
-    s.db.run("UPDATE room_rounds SET state='paused', note='服务重启，本轮已停止，请核对已有结果。' WHERE state='running'");
+    s.db.run("UPDATE room_rounds SET state='paused', note='服务重启，本轮已停止，请核对已有结果。' WHERE state='running' AND id NOT IN (SELECT round_id FROM team_rounds WHERE open=1)");
+    s.db.run(`UPDATE room_attempts SET state=CASE WHEN settled=1 THEN 'failed' ELSE 'unknown' END,
+      reason=CASE WHEN settled=1 THEN '上一执行已收尾，可核对后重试' ELSE '执行结果待核对' END,revision=revision+1 WHERE state='running'`);
+    for(const row of s.db.all<{room_id:string;round_id:string;stopping:number}>('SELECT * FROM team_rounds WHERE open=1')){
+      const room=this.get(row.room_id,4)!;
+      const round=room.rounds.find(r=>r.id===row.round_id)!;
+      room.rounds=room.rounds.filter(r=>r.id!==row.round_id);
+      const restored=new RoomRound(s,room,{text:round.text,mode:'lead',split:true},round);
+      if(row.stopping)restored.stop('cancelled','制作人已停止本轮讨论');
+      this.launch(restored,room.taskId);
+    }
+  }
+  ledger(root:string,id:string){
+    const round=this.active.get(root);
+    return round?.id===id && round.ledger ? round.ledger:new RoomLedger(this.s,root,id);
+  }
+  private launch(round:RoomRound,root:string){
+    this.active.set(root,round);
+    round.done=round.run().finally(()=>this.active.delete(root));
   }
   get(taskId:string,maxRounds?:number):Room|null {
     const room=this.s.db.get<{lead_id:string;members:string}>('SELECT * FROM rooms WHERE task_id=?',taskId);
@@ -49,11 +69,10 @@ export class Rooms {
     if (!room) throw Errors.notFound('找不到讨论室');
     const parent=this.s.tasks.get(taskId);
     if (parent.workspace?.state!=='ready') throw Errors.invalidState('请先处理主任务的工作副本，再开始讨论');
-    if (this.active.has(taskId) || ['running','queued','waiting','merged','discarded'].includes(parent.status)) throw Errors.invalidState('当前任务不能开始新一轮讨论');
+    if (this.busy(taskId) || ['running','queued','waiting','merged','discarded'].includes(parent.status)) throw Errors.invalidState('当前任务不能开始新一轮讨论');
     if (input.targetId && !room.members.some(m=>m.id===input.targetId)) throw Errors.badRequest('点名岗位必须是本室成员');
-    const round=new RoomRound(this.s,room,input);
-    this.active.set(taskId,round);
-    round.done=round.run().finally(()=>this.active.delete(taskId));
+    const round=this.s.db.tx(()=>new RoomRound(this.s,room,input));
+    this.launch(round,taskId);
     return this.get(taskId,recent?1:undefined)!;
   }
   private activeRound(taskId:string) {
@@ -63,7 +82,7 @@ export class Rooms {
     const round=link && this.active.get(link.room_id);
     return round && round.id===link?.round_id ? round : undefined;
   }
-  busy(taskId:string) { return !!this.activeRound(taskId); }
+  busy(taskId:string) { return !!this.activeRound(taskId) || !!this.s.db.get('SELECT 1 FROM team_rounds WHERE open=1 AND (room_id=? OR round_id=(SELECT round_id FROM task_links WHERE task_id=?))',taskId,taskId); }
   cancel(taskId:string) {
     const round=this.activeRound(taskId);
     round?.stop('cancelled','制作人已停止本轮讨论');
@@ -71,13 +90,15 @@ export class Rooms {
   }
   async close() {
     const rounds=[...this.active.values()];
-    rounds.forEach(r=>r.stop('cancelled','服务关闭，本轮已停止'));
+    rounds.forEach(r=>r.shutdown());
     await Promise.allSettled(rounds.map(r=>r.done));
   }
 }
 
 class RoomRound {
-  readonly id=newId('round');
+  readonly id:string;
+  readonly ledger?:RoomLedger;
+  private suspending=false;
   done?:Promise<void>;
   private stopped?:{state:'cancelled'|'paused';note:string};
   private tasks=new Set<string>();
@@ -86,21 +107,79 @@ class RoomRound {
   private stalled=0;
   private posts:Post[]=[];
   private questionNotice?:string;
-  constructor(private s:Services,private room:Room,private input:RoomTurn) {
+  constructor(private s:Services,private room:Room,private input:RoomTurn,restored?:Round) {
+    this.id=restored?.id??newId('round');
     this.tasks.add(room.taskId);
-    s.db.run("INSERT INTO room_rounds(id,room_id,text,mode,state) VALUES(?,?,?,?,'running')",this.id,room.taskId,input.text,input.mode);
+    if(!restored)s.db.run("INSERT INTO room_rounds(id,room_id,text,mode,state) VALUES(?,?,?,?,'running')",this.id,room.taskId,input.text,input.mode);
+    if(input.split){
+      if(!restored)s.db.run('INSERT INTO team_rounds(round_id,room_id) VALUES(?,?)',this.id,room.taskId);
+      this.ledger=new RoomLedger(s,room.taskId,this.id);
+      if(restored){this.posts=restored.posts;for(const child of restored.children)this.tasks.add(child.taskId);}
+    }
+  }
+  shutdown(){
+    this.suspending=!!this.ledger && !this.stopped;
+    this.stop('cancelled','服务关闭，本轮已停止');
   }
   stop(state:'cancelled'|'paused',note:string) {
     if (this.stopped) return;
     this.stopped={state,note};
+    if(!this.suspending && state==='cancelled')this.ledger?.stopping();
+    this.ledger?.wake();
     for (const id of this.tasks) this.s.tasks.abortTurn(id);
   }
-  private check() { if (this.stopped) throw Errors.invalidState('讨论已停止'); }
+  private check() {
+    if (this.stopped) throw Errors.invalidState('讨论已停止');
+    this.ledger?.checkProgress();
+  }
   private progress(advanced:boolean) {
     this.stalled=advanced?0:this.stalled+1;
     if (this.stalled>=2) throw Errors.invalidState('连续两次没有新进展，请制作人调整任务');
   }
-  private async speak(taskId:string,roleId:string,prompt:string,stage:'讨论'|'拆单'|'汇总',mayDelegate:boolean) {
+  private async speak(taskId:string,roleId:string,prompt:string,stage:'讨论'|'拆单'|'汇总',mayDelegate:boolean):Promise<RoomReply> {
+    this.check();
+    const ledger=this.ledger;
+    if(!ledger)return this.invoke(taskId,roleId,prompt,stage,mayDelegate);
+    let id=ledger.first(taskId,roleId,stage);
+    let topic=prompt;
+    for(;;){
+      this.check();
+      const a=ledger.read(id);
+      if(a.state==='done')return RoomReply.parse(JSON.parse(a.reply!));
+      if(a.state==='question'||a.state==='failed'){
+        const next=ledger.next(id);
+        if(next){
+          if(next.answer!==null)topic=prompt+'\n本岗位此前请示：'+next.text+'\n制作人对此问题的答复：'+next.answer;
+          id=next.id;continue;
+        }
+      }
+      if(a.state==='ready'){
+        try{
+          ledger.checkAccess(taskId);
+          if(a.previousId)this.s.monitor.assertCanStartTurn(this.s.tasks.get(taskId).agent,'delegated',undefined,taskId);
+        }catch(error){
+          ledger.block(id,error instanceof Error?error.message:'请核对岗位与额度');continue;
+        }
+        try{
+          const reply=await this.invoke(taskId,roleId,topic,stage,mayDelegate,a);
+          if(!reply.question)return reply;
+        }catch(error){
+          if(!this.stopped && a.previousId){
+            if(error instanceof AppError && [403,404,429].includes(error.status)){ledger.block(id,error.message);continue;}
+            if(ledger.failSettled(id))continue;
+          }
+          throw error;
+        }
+        continue;
+      }
+      if(a.state==='unknown'){
+        this.s.db.run("UPDATE room_rounds SET state='paused',note='执行结果待核对' WHERE id=?",this.id);
+        this.s.tasks.roomStatus(taskId,'paused');
+      }
+      await ledger.wait();
+    }
+  }
+  private async invoke(taskId:string,roleId:string,prompt:string,stage:'讨论'|'拆单'|'汇总',mayDelegate:boolean,attempt?:ReturnType<RoomLedger['read']>) {
     this.check();
     const prior=this.room.rounds.slice(-3).map(r=>({议题:r.text,结论:r.posts.at(-1)?.text,请示:r.note}));
     // 拆单时告诉主理人各岗位实际负责什么、使用哪个模型及请求上限。
@@ -113,8 +192,14 @@ class RoomRound {
     const instruction='按岗位职责回答。只返回 JSON，summary 写结论，progress 表示是否取得新进展。需要制作人决定时把问题写入 question。'
       +(mayDelegate?'确需拆单时用 delegates 数组，每项含 roleId 与 prompt，可设 parallel 为 true。':'本次仅发言，不可转派。');
     const after=this.s.events.lastSeq();
-    const content=instruction+'\n协作输入 '+JSON.stringify(context);
-    await this.s.tasks.roomTurn(taskId,wrapProvenance('delegated','讨论室调度',content),stage==='汇总' || this.posts.length>0);
+    const content=instruction+(attempt?' 可给问题附 options 字符串数组供制作人选择。':'')+'\n协作输入 '+JSON.stringify(context);
+    const input=wrapProvenance('delegated','讨论室调度',content);
+    await this.s.tasks.roomTurn(taskId,input,!!attempt?.previousId || stage==='汇总' || this.posts.length>0,
+      attempt ? {
+        check:()=>this.ledger!.checkAccess(taskId),
+        claim:()=>this.ledger!.claim(attempt,input),
+        settled:()=>{this.s.db.run('UPDATE room_attempts SET settled=1 WHERE id=?',attempt.id);},
+      } : undefined);
     this.check();
     const reply=decodeRoomReply(this.s.events.completedMessages(taskId,1,after)[0]?.text ?? '');
     const changes=await this.s.tasks.workspaceOperation(taskId,m=>m.diff(taskId));
@@ -128,8 +213,22 @@ class RoomRound {
       ? `${summaryText}\n\n请示：${questionText}`
       : (questionText || summaryText);
     this.check();
-    this.posts.push({taskId,roleId,text:result,kind:questionText?'question':stage==='汇总'?'summary':'reply',files});
-    this.s.db.run('UPDATE room_rounds SET posts=? WHERE id=?',JSON.stringify(this.posts),this.id);
+    const savePost=()=>{
+      this.posts.push({taskId,roleId,text:result,kind:questionText?'question':stage==='汇总'?'summary':'reply',files});
+      this.s.db.run('UPDATE room_rounds SET posts=? WHERE id=?',JSON.stringify(this.posts),this.id);
+    };
+    if(attempt && this.ledger){
+      if(reply.options)reply.options=await Promise.all(reply.options.map(async v=>hidePaths(await clean(v))));
+      if(reply.summary)reply.summary=summaryText;
+      if(reply.question)reply.question=hidePaths(questionText);
+      const roleName=reply.question?hidePaths(await clean(this.room.members.find(m=>m.id===roleId)?.name??'岗位')):'';
+      this.check();
+      if(!questionText && reply.delegates.length && !mayDelegate)throw Errors.invalidState('本轮没有开放继续委派，已停止');
+      const key=normalize(result+' '+files.join(' '));
+      const progress=stage==='讨论' && mayDelegate && !questionText ? (reply.progress&&key?digest(key):null):undefined;
+      this.ledger.complete(attempt,reply,savePost,roleName,progress);
+      return reply;
+    }else savePost();
     if (questionText) {
       this.s.tasks.roomStatus(taskId,'paused');
       const roleName=this.room.members.find(m=>m.id===roleId)?.name??'岗位';
@@ -145,12 +244,18 @@ class RoomRound {
     if (reply.delegates.length && !mayDelegate) throw Errors.invalidState('本轮没有开放继续委派，已停止');
     return reply;
   }
-  private async delegate(parentId:string,path:string[],order:Order,allowSplit:boolean) {
+  private duplicate(parentId:string,position:number){
+    if(this.ledger)this.ledger.duplicate('duplicate:'+parentId+':'+position);
+    else this.progress(false);
+  }
+  private async delegate(parentId:string,path:string[],order:Order,allowSplit:boolean,position=0) {
     this.check();
     if (!this.room.members.some(m=>m.id===order.roleId)) throw Errors.invalidState('委派目标不在本室');
     if (path.includes(order.roleId) || path.length>2) throw Errors.invalidState('委派形成循环或超过两层，已停止');
     const key=order.roleId+'\n'+normalize(order.prompt);
-    if (this.requests.has(key)) { this.progress(false); return; }
+    const requestKey=this.ledger?digest(key):null;
+    const existing=requestKey && this.s.db.get<{task_id:string;parent_id:string}>('SELECT task_id,parent_id FROM task_links WHERE round_id=? AND request_key=?',this.id,requestKey);
+    if (this.requests.has(key) || (existing && existing.parent_id!==parentId)) { this.duplicate(parentId,position); return; }
     if (this.requests.size>=6) throw Errors.invalidState('本轮已达到六次委派上限，请制作人确认下一步');
     this.requests.add(key);
     this.s.tasks.roomStatus(parentId,'waiting');
@@ -161,10 +266,12 @@ class RoomRound {
       return {...role,permission:parent.permission==='readonly'||role.permission==='readonly'?'readonly':'ask',
         serverIds:role.serverIds.filter(id=>tools.some(s=>s.id===id)),skillIds:role.skillIds.filter(id=>skills.some(s=>s.id===id))};
     };
-    const child=await this.s.tasks.create(CreateTaskBody.parse({projectId:parent.projectId,roleId:order.roleId,title:order.prompt.slice(0,100),prompt:order.prompt,source:'delegated',deferPrompt:true}),{
+    const child=existing?this.s.tasks.get(existing.task_id):await this.s.tasks.create(CreateTaskBody.parse({projectId:parent.projectId,roleId:order.roleId,title:order.prompt.slice(0,100),prompt:order.prompt,source:'delegated',deferPrompt:true}),{
       constrain,link:id=>{
         this.check();
-        this.s.db.run('INSERT INTO task_links(task_id,parent_id,round_id,role_id) VALUES(?,?,?,?)',id,parentId,this.id,order.roleId);
+        if(this.ledger && this.s.db.get<{n:number}>('SELECT count(*) AS n FROM task_links WHERE round_id=?',this.id)!.n>=6)
+          throw Errors.invalidState('本轮已达到六次委派上限，请制作人确认下一步');
+        this.s.db.run('INSERT INTO task_links(task_id,parent_id,round_id,role_id,request_key) VALUES(?,?,?,?,?)',id,parentId,this.id,order.roleId,requestKey);
         this.tasks.add(id);
       },
     });
@@ -178,15 +285,15 @@ class RoomRound {
     }
   }
   private async dispatch(parentId:string,path:string[],reply:RoomReply) {
-    const run=(o:Order)=>this.delegate(parentId,path,o,true);
+    const run=(o:Order)=>this.delegate(parentId,path,o,true,reply.delegates.indexOf(o));
     if (!reply.parallel) { for (const o of reply.delegates) await run(o); return; }
     // 并行拆单前先按与串行一致的规则去重与切齐 6 次上限，避免批次内重复或超限项抢先中断首个合法子任务。
     const seenInBatch=new Set<string>();
     const unique:Order[]=[];
-    let duplicates=0;
+    const duplicates:Order[]=[];
     for (const order of reply.delegates) {
       const key=order.roleId+'\n'+normalize(order.prompt);
-      if (this.requests.has(key) || seenInBatch.has(key)) { duplicates++; continue; }
+      if (this.requests.has(key) || seenInBatch.has(key)) { duplicates.push(order); continue; }
       seenInBatch.add(key);
       unique.push(order);
     }
@@ -197,7 +304,7 @@ class RoomRound {
       const results=await Promise.allSettled(toRun.map(o=>run(o).catch(err=>{this.stop('paused',err instanceof Error?err.message:'委派失败');throw err;})));
       const failure=results.find(r=>r.status==='rejected'); if (failure?.status==='rejected') throw failure.reason;
     }
-    for (let i=0;i<duplicates;i++) this.progress(false);
+    for (const order of duplicates) this.duplicate(parentId,reply.delegates.indexOf(order));
     if (overflowed) throw Errors.invalidState('本轮已达到六次委派上限，请制作人确认下一步');
   }
   private material(topic:string,parentId=this.room.taskId) {
@@ -243,14 +350,21 @@ class RoomRound {
         }
       }
       this.check();
-      this.s.db.run("UPDATE room_rounds SET state='done' WHERE id=?",this.id);
+      this.s.db.tx(()=>{
+        this.s.db.run("UPDATE room_rounds SET state='done',note='' WHERE id=?",this.id);
+        this.ledger?.finish('done');
+      });
     } catch (error) { this.stop('paused',error instanceof Error?error.message:'讨论中断，请查看任务'); }
     finally {
+      if(this.suspending)return;
       if (this.stopped) for (const id of this.tasks) {
         if (id!==taskId && ['waiting','draft'].includes(this.s.tasks.get(id).status)) this.s.tasks.roomStatus(id,'paused');
       }
       this.s.db.tx(() => {
-        if (this.stopped) this.s.db.run('UPDATE room_rounds SET state=?,note=? WHERE id=?',this.stopped.state,this.stopped.note,this.id);
+        if (this.stopped) {
+          const unknown=this.ledger?.finish(this.stopped.state);
+          this.s.db.run('UPDATE room_rounds SET state=?,note=? WHERE id=?',unknown?'paused':this.stopped.state,unknown?'停止结果待核对':this.stopped.note,this.id);
+        }
         this.s.tasks.roomStatus(taskId,this.stopped?'paused':'review');
         if (this.stopped?.state==='paused' && this.questionNotice) {
           this.s.events.append({type:'session.notice',taskId,sessionId:null,data:{level:'warn',text:this.questionNotice}});

@@ -440,6 +440,7 @@ export const EventEnvelope = z.discriminatedUnion('type', [
   ev('access.confirm_requested', AccessConfirmRequest),
   ev('access.confirm_resolved', AccessConfirmResolved),
   ev('access.lan_suspended', z.object({})),
+  ev('room.work_changed', z.object({roundId:Id,questionId:Id.optional()})),
   ev('automation.changed', z.object({ ruleId:Id,runId:Id.nullable(),pending:z.boolean() })),
   ev('task.created', z.object({ task: Task })),
   ev('task.updated', z.object({ task: Task })),
@@ -652,6 +653,7 @@ export const FeatureKey = {
   RoleLearning: 'roles.learning',
   TaskMemory: 'context.task_memory',
   Lan: 'access.lan',                 // 1.5 起
+  RoomWork: 'rooms.work',
   SideChat: 'chat.side',             // 第 2.6 步侧聊抽屉与选中文字入口
   // 后续阶段的页面入口（侧栏按这些开关显示）；1.1 全部未开启
   PageAssets: 'pages.assets',

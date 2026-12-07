@@ -17,8 +17,28 @@ export const RoomReply = z.object({
   summary: z.string().trim().max(16000).optional(), question: text.optional(), progress: z.boolean().default(true),
   delegates: z.array(z.object({roleId:id, prompt:text}).strict()).max(7).default([]),
   parallel: z.boolean().default(false),
+  options: z.array(z.string().trim().min(1).max(160)).min(2).max(8).optional(),
 }).strict().refine(r => r.summary !== undefined || !!r.question, '请返回结论或给制作人的具体问题');
 export type RoomReply = z.infer<typeof RoomReply>;
+
+const revision = z.number().int().positive();
+const workCommand = z.object({requestId:id, revision}).strict();
+export const RoomResume = workCommand.extend({attemptId:id}).strict();
+export const AnswerQuestion = workCommand.extend({text:text.optional(), optionId:id.optional()}).strict()
+  .refine(v=>Number(v.text!==undefined)+Number(v.optionId!==undefined)===1,'请选择一项或填写答复');
+export type AnswerQuestion = z.infer<typeof AnswerQuestion>;
+export type RoomResume = z.infer<typeof RoomResume>;
+export const RoomReceipt = z.object({attemptId:id, requestId:id, answer:z.string().optional()});
+export const RoomWorkQuery = z.object({before:z.coerce.number().int().positive().optional(),questionId:id.optional()}).strict();
+export type RoomWorkQuery = z.infer<typeof RoomWorkQuery>;
+export const RoomWork = z.object({
+  open:z.boolean(),stopping:z.boolean(),before:z.number().int().positive().nullable(),
+  attempts:z.array(z.object({id, taskId:id, roleId:id, stage:z.string(), revision,
+    previousId:id.nullable(),state:z.enum(['ready','running','done','question','blocked','unknown','cancelled','failed']),reason:z.string()})),
+  questions:z.array(z.object({id, taskId:id, roleId:id, attemptId:id, revision, text,
+    options:z.array(z.object({id,label:z.string()})), state:z.enum(['pending','answered','closed']), answer:z.string().nullable()})),
+});
+export type RoomWork = z.infer<typeof RoomWork>;
 export const Room = z.object({
   taskId:id, title:z.string(), leadId:id, members:z.array(z.object({id,name:z.string()})),
   rounds:z.array(z.object({id, text:z.string(), mode:z.enum(['lead','mention','review']),
@@ -34,8 +54,8 @@ export const RoomHistoryQuery = z.object({before:roomCursor.optional(), after:ro
   .refine(q=>[q.before,q.after,q.anchor].filter(v=>v!==undefined).length<=1,'请只指定一个讨论位置');
 export type RoomHistoryQuery = z.infer<typeof RoomHistoryQuery>;
 export const RoomHistoryPage = z.object({
-  current:z.object({seq:roomCursor,state:roomRound.shape.state,note:z.string()}).nullable(),
-  room:Room.omit({rounds:true}), entries:z.array(z.object({seq:roomCursor, round:roomRound, abbreviated:z.boolean()})),
+  current:z.object({seq:roomCursor,state:roomRound.shape.state,note:z.string(),workRound:id.optional(),workOpen:z.boolean().optional()}).nullable(),
+  room:Room.omit({rounds:true}), entries:z.array(z.object({seq:roomCursor, round:roomRound, abbreviated:z.boolean(),team:z.boolean().optional()})),
   before:roomCursor.nullable(), after:roomCursor.nullable(),
 });
 export type RoomHistoryPage = z.infer<typeof RoomHistoryPage>;

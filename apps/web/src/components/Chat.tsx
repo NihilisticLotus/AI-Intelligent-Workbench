@@ -401,7 +401,7 @@ export function ApprovalCard({ approval, resolvedInLog, task }: { approval: Appr
     const who = !decidedBy ? null : decidedBy === hello?.device.id ? '这台设备' : decidedByName ?? devices?.find((d) => d.id === decidedBy)?.name ?? '另一台设备';
     const text = status === 'allowed' ? '已允许' : status === 'rejected' ? '已拒绝' : '已过期，任务已暂停';
     return (
-      <section className={'approval resolved' + (status === 'allowed' ? '' : ' denied')} aria-label={`审批：${approval.title}，${text}`}>
+      <section id={'ap-'+approval.id} tabIndex={-1} className={'approval resolved' + (status === 'allowed' ? '' : ' denied')} aria-label={`审批：${approval.title}，${text}`}>
         <div className="ah"><Icon name={status === 'allowed' ? 'check' : 'x'} /><span>{text}：{approval.title}</span>
           {who ? <span className="meta">由 {who} 处理</span> : null}</div>
       </section>
@@ -411,7 +411,7 @@ export function ApprovalCard({ approval, resolvedInLog, task }: { approval: Appr
   const waited = Math.max(0, Math.round((now - approval.createdAt) / 60000));
   const left = approval.expiresAt ? Math.max(0, Math.round((approval.expiresAt - now) / 60000)) : null;
   return (
-    <section ref={cardRef} className="approval" id={'ap-' + approval.id} tabIndex={0} aria-labelledby={'ap-t-' + approval.id}
+    <section ref={cardRef} data-notice={'approval:'+approval.id} className="approval" id={'ap-' + approval.id} tabIndex={0} aria-labelledby={'ap-t-' + approval.id}
       aria-describedby={'ap-k-' + approval.id}
       onKeyDown={(e) => {
         if (e.target !== cardRef.current || busy || !online) return;

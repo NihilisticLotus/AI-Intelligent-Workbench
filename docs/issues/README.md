@@ -269,3 +269,5 @@
 | [ISSUE-0261](ISSUE-0261-room-delivery-reconnect.md) | 重连复核完成前重新显示了旧材料 | fixed | 独立复审 | 2026-12-07 | 2026-12-07 |
 | [ISSUE-0262](ISSUE-0262-room-diff-evidence.md) | 普通代码的除法和说明文字被误判为不可交付 | fixed | 独立复审 | 2026-12-07 | 2026-12-07 |
 | [ISSUE-0263](ISSUE-0263-room-blocked-task-status.md) | 等待选版的 QA 在任务列表显示失败 | fixed | 独立复审 | 2026-12-07 | 2026-12-07 |
+| [ISSUE-0264](ISSUE-0264-home-brief-navigation.md) | 首页自动进入最近任务导致跳过简报 | fixed | 浏览器验收 | 2026-12-08 | 2026-12-08 |
+| [ISSUE-0265](ISSUE-0265-agent-queue-test-precondition.md) | 换账号回归可能先等到副本队列 | fixed | 离线门禁 | 2026-12-08 | 2026-12-08 |

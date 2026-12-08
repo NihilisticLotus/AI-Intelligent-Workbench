@@ -14,7 +14,7 @@ function QuestionCard({q,path,name,online,reload,focus}:{q:Question;path:string;
   const form=useRef<HTMLFormElement>(null), submission=useRef<{value:string;id:string}|null>(null);
   useEffect(()=>{if(focus){form.current?.scrollIntoView({block:'center'});form.current?.focus({preventScroll:true});}},[focus]);
   const pending=q.state==='pending';
-  return <form className="room-question" ref={form} tabIndex={-1} aria-label={name+'的请示'} onSubmit={async e=>{
+  return <form className="room-question" data-notice={'room_question:'+q.id} ref={form} tabIndex={-1} aria-label={name+'的请示'} onSubmit={async e=>{
     e.preventDefault();
     if(!online||busy||!value.trim()||!pending)return;
     if(submission.current?.value!==value)submission.current={value,id:newOpId()};

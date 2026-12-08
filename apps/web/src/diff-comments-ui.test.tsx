@@ -58,6 +58,26 @@ it('Diff 行级批注与待你决定客户端接口统一走 /api/v1 契约', as
   ]);
 });
 
+it('正看目标卡或本设备静默时不发送系统提醒，其他设备仍可收到', async()=>{
+  const display=vi.spyOn(platform,'notify').mockResolvedValue(undefined);
+  const prefs=vi.spyOn(platform.prefs,'get').mockReturnValue(null);
+  vi.spyOn(api,'attention').mockResolvedValue({approvalCount:0,questionCount:1,items:[{
+    id:'room_question:q1',kind:'room_question',taskId:'room',roomId:'room',questionId:'q1',roundId:'round',
+    approvalId:null,taskTitle:'夜间复核',roleName:'数值',summary:'采用几帧？',createdAt:1,
+  }]});
+  let focused=true;
+  vi.stubGlobal('document',{visibilityState:'visible',hasFocus:()=>focused,querySelectorAll:()=>[{
+    dataset:{notice:'room_question:q1'},getBoundingClientRect:()=>({width:120,top:20,bottom:80}),
+  }]});
+  vi.stubGlobal('window',{innerHeight:800});
+  const notify=()=>notifyPendingAttention(new Set(),new Set(['q1']));
+  try {
+    await notify();expect(display).not.toHaveBeenCalled();
+    focused=false;prefs.mockReturnValue('true');await notify();expect(display).not.toHaveBeenCalled();
+  } finally {vi.unstubAllGlobals();}
+  prefs.mockReturnValue(null);await notify();expect(display).toHaveBeenCalledOnce();
+});
+
 it('桌面提醒只投递仍待决定的脱敏摘要，已处理项不播报', async () => {
   const display = vi.spyOn(platform, 'notify').mockResolvedValue(undefined);
   vi.spyOn(api, 'attention').mockResolvedValue({ approvalCount: 1, questionCount: 0, items: [{

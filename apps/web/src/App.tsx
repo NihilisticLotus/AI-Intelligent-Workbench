@@ -1,5 +1,5 @@
 // 应用外壳：启动状态（载入 / 配对 / 就绪）、侧栏 + 主区 + 右侧面板、全局快捷键。
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { FeatureKey } from '@aic/protocol';
 import { boot, useApp } from './state/app';
 import { prefsStore, setPref, usePref } from './state/prefs';
@@ -21,6 +21,7 @@ import { PairingPage } from './pages/PairingPage';
 import { LanPairingPage } from './pages/lan-pairing-page';
 import { NewTaskPage } from './pages/new-task-page';
 import { Icon } from './components/Icon';
+import { AwayBrief } from './components/away-brief';
 import { BoardView } from './components/board-view';
 import { WorkViewSwitch } from './components/work-view-switch';
 import { AccessPrompts } from './components/access-prompts';
@@ -60,13 +61,11 @@ function Shell() {
   const route = useStore(routeStore, (r) => r);
   const returnRoute = useStore(newTaskReturnStore, (r) => r);
   const pageRoute = route.page === 'new' ? returnRoute : route;
-  const previousPage = useRef(route.page);
   const sbCollapsed = usePref('sidebarCollapsed');
   const sideOpen = usePref('sideOpen');
   const sideWidth = usePref('sideWidth');
   const workView = usePref('workView');
   const approvals = useApp((s) => s.approvals);
-  const tasks = useApp((s) => s.tasks);
   const automations = useApp(s => s.hello?.features[FeatureKey.PageAutomations]);
   const pending = useMemo(() => Object.values(approvals).filter((a) => a.status === 'pending').sort((a, b) => a.createdAt - b.createdAt), [approvals]);
   // 窄屏（<768px）：侧栏改成抽屉，由底部导航的“任务列表”打开；换页面（点了某个任务）后自动收起
@@ -81,16 +80,6 @@ function Shell() {
     mq.addEventListener('change', onWide);
     return () => { document.removeEventListener('keydown', onKey); mq.removeEventListener('change', onWide); };
   }, [drawer]);
-
-  // 首页：有任务时打开最近活动的那个
-  useEffect(() => {
-    const from = previousPage.current; previousPage.current = route.page;
-    if (route.page !== 'home') return;
-    // 派发返回空首页时不自动跳进刚创建的任务。
-    if (from === 'new') return;
-    const recent = Object.values(tasks).sort((a, b) => b.lastActivityAt - a.lastActivityAt)[0];
-    if (recent) navigate({ page: 'task', taskId: recent.id });
-  }, [route.page]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // 全局快捷键（ui-design.md 8.2）。Ctrl+N 会被浏览器拦截，网页端用 Alt+N
   useEffect(() => {
@@ -179,14 +168,18 @@ function BottomNav({ pendingCount, drawerOpen, onToggleDrawer }: { pendingCount:
 
 export function Home() {
   const projects = useApp((s) => s.projects);
-  const hasTasks = useApp((s) => Object.keys(s.tasks).length > 0);
+  const tasks=useApp(s=>s.tasks);
+  const recent=useMemo(()=>Object.values(tasks).sort((a,b)=>b.lastActivityAt-a.lastActivityAt)[0],[tasks]);
+  const hasTasks=!!recent;
   return (
     <main className="main">
       <header className="main-head"><WorkViewSwitch /><h1>任务</h1></header>
       <div className="content-scroll">
-        <div className="empty" style={{ paddingTop: '18vh' }}>
+        <AwayBrief />
+        <div className="empty" style={{ paddingTop: '10vh' }}>
           <h3>{hasTasks ? '选择一个任务，或新建任务' : '还没有任务'}</h3>
           <p>{hasTasks ? '从任务列表继续已有对话，也可以派发新的任务。' : projects.length ? '描述你想完成的事，选一个 Agent 派发出去。' : '先添加一个项目文件夹，再描述你想完成的事，选一个 Agent 派发出去。'}</p>
+          {recent&&<p><a href={'#/t/'+encodeURIComponent(recent.id)}>继续最近任务 · {recent.title}</a></p>}
           <button type="button" className="btn primary" onClick={() => openNewTask()}><Icon name="plus" />新建任务</button>
         </div>
       </div>

@@ -40,7 +40,7 @@ export function projectRoutes(s: Services) {
     const id = c.req.param('id');
     const { revision } = parseQuery(c, ProjectRemovalQuery);
     const scope = s.projects.checkRemoval(id, revision);
-    await confirmRemote(c, s, 'project.delete', id, scope.ruleCount ? projectRemovalImpact(scope) : undefined);
+    await confirmRemote(c, s, 'project.delete', id, (scope.ruleCount || scope.hookCount) ? projectRemovalImpact(scope) : undefined);
     if (revision) s.projects.delete(id, revision);
     else s.projects.delete(id);
     return c.json({ ok: true });

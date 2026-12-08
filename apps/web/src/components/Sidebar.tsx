@@ -210,9 +210,9 @@ function Section({ sec, open, onToggle, view, projects, groups, currentTaskId }:
             const scope = await api.projectRemovalPreview(p.id);
             if (scope.taskCount) { toast(`项目下还有 ${scope.taskCount} 个任务，请先处理完这些任务。`); return; }
             const ok = await confirmDialog({ title: `移除“${scope.name}”？`,
-              ok: scope.ruleCount ? '移除项目并删除账本' : '移除项目', danger: true,
+              ok: (scope.ruleCount || scope.hookCount) ? '移除项目并删除账本' : '移除项目', danger: true,
               body: <><p>从工作台移除这个项目，磁盘上的文件夹和内容会保留。</p>
-                {scope.ruleCount > 0 && <p>{projectRemovalImpact(scope)}</p>}</> });
+                {(scope.ruleCount > 0 || !!scope.hookCount) && <p>{projectRemovalImpact(scope)}</p>}</> });
             if (ok) { await removeProject(p.id, scope.revision); toast(`已移除“${scope.name}”，文件夹已保留`); }
           } catch (e) { toastErrorOf(e); }
         } },

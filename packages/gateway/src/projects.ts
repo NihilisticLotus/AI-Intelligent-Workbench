@@ -57,8 +57,11 @@ export class ProjectService {
       `SELECT a.id,a.revision,a.enabled,count(r.id) AS runs,coalesce(max(r.rowid),0) AS last,
        count(r.id) FILTER (WHERE r.status='pending') AS pending FROM automation_rules a
        LEFT JOIN automation_runs r ON r.rule_id=a.id WHERE a.project_id=? GROUP BY a.id ORDER BY a.id`, id);
-    const revision = createHash('sha256').update(JSON.stringify([id,project.name,taskCount,rules])).digest('hex');
+    const hooks=this.db.all<{id:string;revision:number;receipts:number}>(`SELECT w.id,w.revision,count(d.id) AS receipts FROM webhooks w
+      LEFT JOIN webhook_deliveries d ON d.hook_id=w.id WHERE w.project_id=? GROUP BY w.id ORDER BY w.id`,id);
+    const revision = createHash('sha256').update(JSON.stringify([id,project.name,taskCount,rules,hooks])).digest('hex');
     return { projectId:id, name:project.name, taskCount, ruleCount:rules.length, revision,
+      ...(hooks.length?{hookCount:hooks.length,deliveryCount:hooks.reduce((n,h)=>n+h.receipts,0)}:{}),
       enabledCount:rules.reduce((n,r) => n+r.enabled,0), runCount:rules.reduce((n,r) => n+r.runs,0),
       pendingCount:rules.reduce((n,r) => n+r.pending,0) };
   }
@@ -66,7 +69,7 @@ export class ProjectService {
   checkRemoval(id: string, revision?: string) {
     const scope = this.removalPreview(id);
     if (scope.taskCount) throw Errors.conflict(`项目下还有 ${scope.taskCount} 个任务，暂时不能移除`, '请先处理完这些任务');
-    if ((revision !== undefined || scope.ruleCount > 0) && revision !== scope.revision) {
+    if ((revision !== undefined || scope.ruleCount > 0 || !!scope.hookCount) && revision !== scope.revision) {
       throw Errors.conflict('请重新预览项目移除范围，再确认自动化规则和运行记录的永久删除。');
     }
     return scope;

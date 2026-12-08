@@ -13,6 +13,7 @@ import { attachmentError } from '../attachments';
 import { systemRoutes } from './system';
 import { accessRoutes } from './access';
 import { projectRoutes } from './projects';
+import { incomingHook, webhookRoutes } from './webhooks';
 import { automationRoutes } from './automations';
 import { taskRoutes } from './tasks';
 import { agentRoutes } from './agents';
@@ -80,6 +81,8 @@ export function createApp(s: Services, opts: { webDist: string }) {
     await next();
   });
 
+  app.route('/', incomingHook(s));
+
   // 2. /api/v1/*：Origin 校验（不开 CORS）→ 请求体大小 → 令牌
   app.use(`${API_BASE}/*`, async (c, next) => {
     c.header('Cache-Control', 'no-store');
@@ -140,6 +143,7 @@ export function createApp(s: Services, opts: { webDist: string }) {
   app.route(API_BASE, accessRoutes(s));
   app.route(API_BASE, projectRoutes(s));
   app.route(API_BASE, automationRoutes(s));
+  app.route(API_BASE, webhookRoutes(s));
   app.route(API_BASE, taskRoutes(s));
   app.route(API_BASE, historyRoutes(s));
   app.route(API_BASE, agentRoutes(s));

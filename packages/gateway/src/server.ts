@@ -24,6 +24,7 @@ import { EventBus, EventStore } from './events';
 import { createApp } from './http/app';
 import { GroupService, ProjectService } from './projects';
 import type { Services } from './services';
+import { Webhooks } from './webhooks';
 import { AutomationService } from './automations';
 import { HttpRequests } from './http/requests';
 import { startAutomationTriggers } from './automation-runtime';
@@ -340,6 +341,7 @@ async function startGateway(opts: GatewayOptions, dataDir: string, lock: Instanc
 
   const services: Services = {
     db, attachments, independent, independentDiscovery, independentRuntime, lastExit, auth, events, agents, agentSvc, profiles, secrets, processes, projects, groups, tasks, monitor, mcp, skills, longMemory, workspaces,
+    webhooks: new Webhooks(db,secrets,monitor,()=>port,(projectId,hookId,groupId,notify)=>events.append({type:'webhook.changed',taskId:null,sessionId:null,data:{projectId,hookId,groupId,notify}})),
     automations: new AutomationService(db, monitor), httpRequests: new HttpRequests(),
     history, port: () => port, lan, lanPairing, accessAudit, accessConfirmation,
     machine: { id: machineId, name: hostname(), os: process.platform === 'win32' ? 'windows' : process.platform },

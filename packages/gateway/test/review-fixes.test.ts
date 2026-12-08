@@ -236,7 +236,9 @@ describe('第 12、18 条：换账号', () => {
     const a = (await t!.api('POST', '/tasks', { token, body: { projectId, prompt: 'a', agent: 'claude' } })).json as Task;
     await ws.waitEvent(statusIs(a.id, 'review'), 10_000);
     const b = (await t!.api('POST', '/tasks', { token, body: { projectId, prompt: 'b', agent: 'claude' } })).json as Task;
-    await ws.waitEvent(statusIs(b.id, 'queued'), 5000);
+    // 准备副本也会报告 queued。只有进入 Agent 的等候队列后，才满足本用例的抢占前提。
+    await expect.poll(async () => (await t!.api('GET', `/tasks/${b.id}`, { token })).json.queue?.scope,
+      { timeout: 5000 }).toBe('agent');
     const switchSeq = t!.gw.services.events.lastSeq();
     const t0 = Date.now();
     const r = await t!.api('PATCH', `/tasks/${a.id}`, { token, body: { profileId: p2.id } });

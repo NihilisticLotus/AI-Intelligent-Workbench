@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { AutomationRule, AutomationRun } from '@aic/protocol';
+import { FeatureKey, type AutomationRule, type AutomationRun } from '@aic/protocol';
 import { automationApi } from '../api/automations';
 import { toApiError } from '../api/http';
 import { actions, dateLabel, runRequest, scheduleLabel, sources, statuses, upcomingRules } from '../lib/automation-display';
 import { useApp, attentionVersion, useRemoteAccess } from '../state/app';
-import { automationTarget } from '../state/automation-navigation';
+import { WebhooksPanel } from './webhooks-panel';
+import { automationTarget, deliveryTarget } from '../state/automation-navigation';
 import { useStore } from '../state/store';
 import { setPref } from '../state/prefs';
 import { toast } from '../state/ui';
@@ -31,14 +32,19 @@ function useListing<T>(read:()=>Promise<{items:T[];nextCursor:string|null}>, ver
 
 export function AutomationsPage() {
   const projects=useApp(s=>s.projects);
+  const hasWebhooks=useApp(s=>!!s.hello?.features[FeatureKey.WebhookBrief]);
   const remote=useRemoteAccess();
   const conn=useApp(s=>s.conn);
   const target=useStore(automationTarget,s=>s);
-  const [chosen,setChosen]=useState(target?.projectId??'');
+  const delivery=useStore(deliveryTarget,s=>s);
+  const [hookFocus,setHookFocus]=useState(delivery);
+  const [external,setExternal]=useState(!!delivery);
+  const [chosen,setChosen]=useState(delivery?.projectId??target?.projectId??'');
+  useEffect(()=>{if(delivery){setChosen(delivery.projectId);setHookFocus(delivery);setExternal(true);deliveryTarget.set(()=>null);}},[delivery]);
   const [focus,setFocus]=useState(target);
   useEffect(()=>{
     if (!target) return;
-    setChosen(target.projectId);setFocus(target);
+    setChosen(target.projectId);setExternal(false);setFocus(target);
     automationTarget.set(current=>current===target?null:current);
   },[target]);
   const projectId=projects.find(p=>p.id===chosen)?.id ?? projects[0]?.id ?? '';
@@ -51,7 +57,9 @@ export function AutomationsPage() {
         }}>{projects.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></div>
       {remote && <p className="au-notice">配对设备可查看规则与运行结果。请在电脑网页上试跑、启停和审批。</p>}
       {conn!=='online' && <p className="au-notice" role="status">正在等待工作台连接，自动同步后可继续操作。</p>}
-      {projectId ? <ProjectAutomations key={projectId} projectId={projectId} writable={!remote&&conn==='online'}
+      {hasWebhooks&&<div className="au-buttons au-tabs" role="group" aria-label="自动化类型"><button className="btn sm" aria-pressed={!external} onClick={()=>setExternal(false)}>定时与文件</button>
+        <button className="btn sm" aria-pressed={external} onClick={()=>setExternal(true)}>外部通知（Webhook）</button></div>}
+      {projectId && hasWebhooks && external ? <WebhooksPanel key={projectId} projectId={projectId} writable={!remote&&conn==='online'} focus={hookFocus?.projectId===projectId?hookFocus:null}/> : projectId ? <ProjectAutomations key={projectId} projectId={projectId} writable={!remote&&conn==='online'}
         focus={focus?.projectId===projectId?focus:null}/> : <div className="empty"><h3>还没有项目</h3><p>先在电脑的任务列表添加项目，就能为它安排巡检。</p></div>}
     </div></div>
   </main>;
@@ -61,14 +69,22 @@ function ProjectAutomations({projectId,writable,focus}:{projectId:string;writabl
   const signal=useStore(attentionVersion,v=>v);
   const conn=useApp(s=>s.conn);
   const [archived,setArchived]=useState(false);
-  const read=useCallback(()=>automationApi.rules(projectId,archived),[projectId,archived]);
-  const rules=useListing(read,signal+'-'+conn);
   const [chosen,setChosen]=useState('');
   const [editing,setEditing]=useState<'new'|'digest'|AutomationRule|null>(null);
   const [runFocus,setRunFocus]=useState<{runId:string}|null>(null);
+  const focusedRule=runFocus?chosen:null;
+  const read=useCallback(async()=>{
+    const page=await automationApi.rules(projectId,archived);
+    if(!focusedRule || archived || page.items.some(r=>r.id===focusedRule)) return page;
+    // 简报里的运行可能在用户点击前刚刚归档，仍按原规则和运行 ID 定位。
+    const history=await automationApi.rules(projectId,true);
+    return history.items.some(r=>r.id===focusedRule)?history:page;
+  },[projectId,archived,focusedRule]);
+  const rules=useListing(read,signal+'-'+conn);
+  const viewingArchive=archived || !!(runFocus && rules.items?.some(r=>r.id===chosen && r.archived));
   const [refresh,setRefresh]=useState(0);
   useEffect(()=>{if (focus) {setArchived(false);setChosen(focus.ruleId);setRunFocus(focus);}},[focus]);
-  const items=rules.items?.filter(r=>r.archived===archived);
+  const items=rules.items?.filter(r=>r.archived===viewingArchive);
   const rule=items?.find(r=>r.id===chosen)??(chosen ? null : items?.[0]);
   const changed=()=>{setRefresh(v=>v+1);void rules.reload();};
   return <>
@@ -76,16 +92,16 @@ function ProjectAutomations({projectId,writable,focus}:{projectId:string;writabl
       {writable && <div className="au-buttons"><button type="button" className="btn" onClick={()=>setEditing('digest')}>用每日复盘模板</button>
         <button type="button" className="btn primary" data-testid="automation-new" onClick={()=>setEditing('new')}>新建规则</button></div>}</div>
     <div className="au-buttons au-tabs" role="group" aria-label="规则状态">{[false,true].map(a=>
-      <button type="button" className="btn sm" aria-pressed={a===archived} key={String(a)}
+      <button type="button" className="btn sm" aria-pressed={a===viewingArchive} key={String(a)}
         onClick={()=>{setArchived(a);setChosen('');setRunFocus(null);}}>{a?'已归档':'当前规则'}</button>)}</div>
     {rules.error && <p className="au-error" role="alert">{rules.error} <button type="button" className="btn sm" onClick={()=>void rules.reload()}>重新读取</button></p>}
-    {!items ? <p role="status">正在读取规则…</p> : items.length===0 ? <div className="empty"><h3>{archived?'没有已归档的规则':'这个项目还没有规则'}</h3>
-      {!archived&&<p>可设置定时巡检，也可在策划表保存后检查项目。</p>}</div> : <>
+    {!items ? <p role="status">正在读取规则…</p> : items.length===0 ? <div className="empty"><h3>{viewingArchive?'没有已归档的规则':'这个项目还没有规则'}</h3>
+      {!viewingArchive&&<p>可设置定时巡检，也可在策划表保存后检查项目。</p>}</div> : <>
       <div className="au-rule-list" role="group" aria-label="项目规则">
         {items.map(r=><button type="button" key={r.id} className="au-rule" aria-pressed={r.id===rule?.id} onClick={()=>{setChosen(r.id);setRunFocus(null);}}>
           <strong>{r.name}</strong><span>{scheduleLabel(r.trigger)}</span><span>{r.archived?'已归档':r.enabled?'已启用':r.previewed?'已暂停':'待试跑'}</span></button>)}
       </div>
-      {!archived&&<ProjectAgenda rules={items} select={id=>{setChosen(id);setRunFocus(null);}}/>}
+      {!viewingArchive&&<ProjectAgenda rules={items} select={id=>{setChosen(id);setRunFocus(null);}}/>}
       {rule ? <AutomationRuleDetails key={rule.id} rule={rule} writable={writable&&!rules.error} version={signal+'-'+refresh+'-'+conn}
         focus={runFocus} edit={()=>setEditing(rule)} changed={changed} onArchive={()=>{setArchived(true);setRunFocus(null);}}/> : <p role="status">正在核对所选规则，请选择列表中的规则查看。</p>}
     </>}
@@ -174,7 +190,7 @@ export function AutomationRuleDetails({rule,writable,focus,version,edit,changed,
       {history.error&&<p className="au-error" role="alert">{history.error}</p>}
       {specificError&&<p className="au-error" role="alert">{specificError}</p>}
       {history.items===null&&!receipts.length ? <p role="status">正在读取记录…</p> : !receipts.length ? <p className="hint">尚无运行记录。</p> :
-      <ol className="au-runs">{receipts.map(r=><li tabIndex={r.id===targetId?-1:undefined} ref={r.id===targetId?rowRef:undefined} key={r.id}>
+      <ol className="au-runs">{receipts.map(r=><li data-notice={'automation:'+r.id} tabIndex={r.id===targetId?-1:undefined} ref={r.id===targetId?rowRef:undefined} key={r.id}>
         <div className="au-receipt"><strong>{sources[r.source]} · {statuses[r.status]}</strong><time dateTime={new Date(r.at).toISOString()}>{dateLabel(r.at)}</time></div>
         <p>{r.message}</p>
         {r.taskId&&<a href={'#/t/'+encodeURIComponent(r.taskId)} onClick={()=>setPref('workView','chat')}>打开任务</a>}

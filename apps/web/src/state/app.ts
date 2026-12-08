@@ -1,6 +1,6 @@
 // 应用状态与操作：启动、配对、REST 快照、WebSocket 实时事件、各种用户操作。
 // 网页界面也只是 /api/v1 的普通客户端，这里不做任何“只有本机才能用”的捷径。
-import { openAutomationRun } from './automation-navigation';
+import { openAutomationRun, openDelivery } from './automation-navigation';
 import {
   TaskHistoryPage, TaskHistoryPart, EventEnvelope as HistoryEnvelope, HistoryOversizedEvent,
   PromptResult, type HandoffTarget, type HandoffSendOptions, ErrorCode, type AgentKind, type AgentLoginBody, type AgentProfile, type ApiError, type CreateProfileBody, type Device,
@@ -21,6 +21,7 @@ import { createStore, useStore } from './store';
 import { discardSessionDrafts } from './drafts';
 import { createFlusher } from './flush';
 import { authenticatedStartup } from '../api/credentials';
+import { isBriefQuiet, viewingNotice } from './brief-notices';
 import { announce, navigate, routeStore } from './ui';
 import { readPosition, savePosition } from './reading-position';
 import { setPref } from './prefs';
@@ -103,6 +104,7 @@ export async function notifyPendingAttention(approvals: Set<string>, rooms: Set<
     if (item.kind === 'automation') {
       if (!automationRuns.has(item.runId)) continue;
     } else if (item.approvalId ? !approvals.has(item.approvalId) : !rooms.has(item.questionId??item.taskId)) continue;
+    if (isBriefQuiet(appStore.get().hello?.device.id??'') || viewingNotice(item.id)) continue;
     const subject = [item.roleName, item.taskTitle].filter(Boolean).join(' · ');
     const title = (approval ? '有审批等你处理' : '岗位需要你决定') + (subject ? ' · ' + subject : '');
     announce(title + '：' + item.summary);
@@ -130,7 +132,9 @@ function sideEffects(before: AppState, batch: EventEnvelope[]) {
   const approvals = new Set<string>();
   const rooms = new Set<string>();
   const automationRuns = new Set<string>();
+  const deliveries=new Map<string,{projectId:string;hookId:string;groupId:string}>();
   for (const ev of batch) {
+    if(ev.type==='webhook.changed') {attentionVersion.set(v=>v+1);if(ev.data.notify) deliveries.set(ev.data.groupId,ev.data);}
     if(ev.type==='room.work_changed'){
       roomWorkVersion.set(n=>n+1);
       attentionVersion.set(n=>n+1);
@@ -177,6 +181,11 @@ function sideEffects(before: AppState, batch: EventEnvelope[]) {
     if (ev.type === 'agent.status' && appStore.get().profiles[ev.data.agent.kind]) {
       void loadProfiles(ev.data.agent.kind).catch(() => { /* 下次再说 */ });
     }
+  }
+  for(const d of deliveries.values()) {
+    const tag='delivery:'+d.groupId;
+    if(isBriefQuiet(appStore.get().hello?.device.id??'') || viewingNotice(tag) || viewingNotice('hook:'+d.hookId)) continue;
+    void platform.notify({title:'构建通知有新回执',body:'打开投递记录查看结果',tag,onClick:()=>openDelivery(d.projectId,d.hookId,d.groupId)});
   }
   void notifyPendingAttention(approvals, rooms, automationRuns).catch(() => { /* 无可核对的摘要；侧栏提供重试。 */ });
 }

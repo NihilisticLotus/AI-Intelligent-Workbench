@@ -73,6 +73,7 @@ export function systemRoutes(s: Services) {
         [FeatureKey.Lan]: true,
         [FeatureKey.RoomWork]: true,
         [FeatureKey.RoomDeliveries]: true,
+        [FeatureKey.WebhookBrief]: true,
         [FeatureKey.SideChat]: true,
         [FeatureKey.AgentToggle]: true,
         [FeatureKey.Drafts]: true,

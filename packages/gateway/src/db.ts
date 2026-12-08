@@ -484,6 +484,21 @@ const MIGRATIONS: string[] = [
      task_id TEXT UNIQUE REFERENCES tasks(id) ON DELETE SET NULL,attempt_id TEXT REFERENCES room_attempts(id) ON DELETE SET NULL,
      version TEXT,PRIMARY KEY(round_id,work_key));
    CREATE TABLE room_inputs(attempt_id TEXT PRIMARY KEY REFERENCES room_attempts(id) ON DELETE CASCADE,inputs TEXT NOT NULL,evidence TEXT NOT NULL);`,
+  // v40：每个钩子独立凭据、唯一投递回执与按配对设备记录的阅读位置。
+  `CREATE TABLE webhooks(id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+     role_id TEXT REFERENCES roles(id) ON DELETE SET NULL, name TEXT NOT NULL, merge_builds INTEGER NOT NULL, retired INTEGER NOT NULL DEFAULT 0,
+     enabled INTEGER NOT NULL DEFAULT 1, revision INTEGER NOT NULL DEFAULT 1, secret_id TEXT NOT NULL REFERENCES secrets(id));
+   CREATE INDEX webhook_project ON webhooks(project_id);
+   CREATE TRIGGER webhook_role_retired BEFORE DELETE ON roles BEGIN UPDATE webhooks SET retired=1,enabled=0,revision=revision+1 WHERE role_id=OLD.id; END;
+   CREATE TRIGGER webhook_secret_cleanup AFTER DELETE ON webhooks BEGIN DELETE FROM secrets WHERE id=OLD.secret_id; END;
+   CREATE TABLE webhook_deliveries(id TEXT PRIMARY KEY,hook_id TEXT NOT NULL REFERENCES webhooks(id) ON DELETE CASCADE,
+     delivery_id TEXT NOT NULL, fingerprint TEXT NOT NULL, at INTEGER NOT NULL, status TEXT NOT NULL,
+     build_hash TEXT, group_id TEXT NOT NULL, result TEXT NOT NULL, reference TEXT NOT NULL, UNIQUE(hook_id,delivery_id));
+   CREATE INDEX webhook_build ON webhook_deliveries(hook_id,build_hash,at);
+   CREATE INDEX webhook_group ON webhook_deliveries(group_id);
+   CREATE TABLE brief_reads(device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, item_key TEXT NOT NULL, version TEXT NOT NULL,
+     PRIMARY KEY(device_id,item_key,version)) WITHOUT ROWID;`,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

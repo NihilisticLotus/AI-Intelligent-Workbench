@@ -38,6 +38,8 @@ function useChanges(task: Task, enabled: boolean, poll = false) {
   return { changes, error, refresh: () => setReload(n => n + 1) };
 }
 
+import { AwayBrief } from './away-brief';
+
 export function BoardView({ taskId }: { taskId?: string }) {
   const tasks = useApp(s => s.tasks), projects = useApp(s => s.projects), groups = useApp(s => s.groups), agents = useApp(s => s.agents);
   const view = usePref('sbView'), projectFilter = usePref('boardProject'), groupFilter = usePref('boardGroup'), sideOpen = usePref('sideOpen');
@@ -70,6 +72,7 @@ export function BoardView({ taskId }: { taskId?: string }) {
       <div className="board-capacity" aria-label="Agent 并发占用">{agents.filter(a => a.enabled !== false).map(agent => <span key={agent.kind} title={agent.concurrencyLimit ? '运行会话 / 并发上限' : '当前运行任务数'}>{agent.displayName} <b>{agent.runningSessions ?? Object.values(tasks).filter(t => t.agent === agent.kind && ['running', 'waiting'].includes(t.status)).length}{agent.concurrencyLimit ? `/${agent.concurrencyLimit}` : ''}</b></span>)}</div>
       {selected ? <button type="button" className="btn ghost icon" aria-label={sideOpen ? '收起右侧面板' : '显示右侧面板'} onClick={() => setPref('sideOpen', !sideOpen)}><Icon name="panel" /></button> : null}
     </header>
+    {!taskId&&<AwayBrief/>}
     <div className="board-toolbar"><div className="work-view-switch" role="group" aria-label="看板归类"><button type="button" aria-pressed={view === 'project'} onClick={() => setPref('sbView', 'project')}>按项目</button><button type="button" aria-pressed={view === 'group'} onClick={() => setPref('sbView', 'group')}>按分组</button></div>
       <label>筛选<select className="input" aria-label={view === 'project' ? '筛选项目' : '筛选分组'} value={validFilter} onChange={e => setPref(view === 'project' ? 'boardProject' : 'boardGroup', e.target.value)}><option value="">全部{view === 'project' ? '项目' : '分组'}</option>{view === 'group' ? <option value="none">未分组</option> : null}{choices.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
       <span className="board-help">排队卡片可拖动或按 Alt＋↑ / ↓；仅在同一等待队列内调序。</span>

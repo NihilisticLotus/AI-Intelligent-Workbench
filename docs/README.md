@@ -35,7 +35,7 @@
 | 文档 | 说明 |
 |---|---|
 | [plans/phase-1.md](plans/phase-1.md) | 第一阶段：本机浏览器版，8 步（1.1～1.8 含 1.7 手机真机验收已全部完成收口）；第 2 节是接口规则 |
-| [plans/phase-2.md](plans/phase-2.md) | 2.1～2.7 及 2.8a、2.8b 已交付。§8 为岗位与记忆蓝图，§9 记录 Orca、T3 Code 已吸收能力及后续排期，§10 记录岗位答复、依赖交付的验收，以及 2.8c 离桌简报的完成标准。 |
+| [plans/phase-2.md](plans/phase-2.md) | 2.1～2.8 已交付。§8 为岗位与记忆蓝图，§9 记录 Orca、T3 Code 已吸收能力及后续排期，§10 记录岗位答复、依赖交付、本地钩子和离桌简报的验收。 |
 
 ## 过程记录
 
@@ -47,6 +47,7 @@
 | [acceptance/review-turn-tables.md](acceptance/review-turn-tables.md) | 最近完成轮、累计改动和配表只读预览的桌面及配对窄屏验收 |
 | [acceptance/workbench-review-2026-12-01.md](acceptance/workbench-review-2026-12-01.md) | 全工作台复审、问题单、冻结源码门禁与配对窄屏 Edge 证据 |
 | [acceptance/step-2.8a.md](acceptance/step-2.8a.md) | 岗位请示、原任务续办、争答及中断恢复的离线与 Edge 验收 |
+| [acceptance/step-2.8c.md](acceptance/step-2.8c.md) | 本地 Webhook、签名重投、投递历史与两设备离桌简报。 |
 | [acceptance/step-2.8b.md](acceptance/step-2.8b.md) | 岗位前置、版本选择及旧结论验收。[独立复审](acceptance/step-2.8b.md#独立复审)覆盖同岗多文件、多级来源和重连。 |
 | [acceptance/step-2.7.md](acceptance/step-2.7.md) | 日历、文件触发、白名单审批和任务回查的离线与 Edge 验收 |
 | [acceptance/workbench-b.md](acceptance/workbench-b.md) | 工作副本预览、执行复核、跨项目原任务、长会话与待办恢复；离线与配对 Edge 验收 |

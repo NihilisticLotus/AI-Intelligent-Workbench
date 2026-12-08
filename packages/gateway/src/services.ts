@@ -48,6 +48,7 @@ export interface Services {
   groups: GroupService;
   tasks: TaskService;
   monitor: MonitorService;
+  webhooks: import('./webhooks').Webhooks;
   automations: import('./automations').AutomationService;
   httpRequests: import('./http/requests').HttpRequests;
   mcp: McpHub;

@@ -7,6 +7,7 @@ import { AccessConfirmRequest, AccessConfirmResolved, AccessPrompt, DeviceSource
 export * from './access';
 export * from './workspaces';
 export * from './automations';
+export * from './webhooks';
 export * from './project-removal';
 export * from './permissions';
 export * from './security';
@@ -441,6 +442,7 @@ export const EventEnvelope = z.discriminatedUnion('type', [
   ev('access.confirm_resolved', AccessConfirmResolved),
   ev('access.lan_suspended', z.object({})),
   ev('room.work_changed', z.object({roundId:Id,questionId:Id.optional()})),
+  ev('webhook.changed', z.object({ projectId: Id, hookId: Id, groupId: Id, notify: z.boolean() })),
   ev('automation.changed', z.object({ ruleId:Id,runId:Id.nullable(),pending:z.boolean() })),
   ev('task.created', z.object({ task: Task })),
   ev('task.updated', z.object({ task: Task })),
@@ -655,6 +657,7 @@ export const FeatureKey = {
   Lan: 'access.lan',                 // 1.5 起
   RoomWork: 'rooms.work',
   RoomDeliveries: 'rooms.deliveries',
+  WebhookBrief: 'automations.webhook_brief',
   SideChat: 'chat.side',             // 第 2.6 步侧聊抽屉与选中文字入口
   // 后续阶段的页面入口（侧栏按这些开关显示）；1.1 全部未开启
   PageAssets: 'pages.assets',

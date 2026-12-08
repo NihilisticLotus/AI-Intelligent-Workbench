@@ -15,6 +15,14 @@
 .au-rule span,.au-summary dt,.au-next span,.au-receipt time,.au-state { color: var(--fg-2); font-size: 13px; }
 .au-details { margin-top: 24px; }
 .au-tabs { margin-bottom: 8px; }
+.away-brief { margin: 16px; padding: 14px 18px; border: 1px solid var(--line); border-radius: 8px; }
+.board-main > .away-brief { max-height: 32vh; overflow: auto; flex: 0 0 auto; }
+.away-brief > summary, .hook-panel summary { cursor: pointer; }
+.away-brief > summary { font-weight: 600; margin-bottom: 10px; }
+.away-brief, .hook-panel { overflow-wrap: anywhere; }
+.hook-panel .input { width: 100%; margin-block: 6px; }
+.hook-panel pre { white-space: pre-wrap; max-height: 20rem; overflow: auto; }
+.hook-panel details { margin-block: 12px; }
 .au-tabs [aria-pressed=true] { border-color: var(--accent); }
 .au-agenda { margin-top: 12px; }
 .au-agenda summary { cursor: pointer; }

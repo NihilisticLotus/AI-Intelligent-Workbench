@@ -281,7 +281,10 @@ it('逐个登记的 REST 路由均先校验 Host、Origin，业务入口再校�
     const request = (host: string, origin: string) => app.request(url, { method, headers: { host, origin } });
     expect((await request('fixture.invalid', 'http://' + local)).status, method + ' ' + path).toBe(403);
     expect((await request(local, 'http://fixture.invalid')).status, method + ' ' + path).toBe(403);
-    if (!bootstrap.has(path) && !path.startsWith('/api/v1/internal/')) {
+    if (method === 'POST' && path === '/api/v1/hooks/:id') {
+      // 工具入站使用钩子凭据，同源网页也须在读取凭据前被拒绝。
+      expect((await request(local, 'http://' + local)).status, method + ' ' + path).toBe(403);
+    } else if (!bootstrap.has(path) && !path.startsWith('/api/v1/internal/')) {
       expect((await request(local, 'http://' + local)).status, method + ' ' + path).toBe(401);
     }
   }

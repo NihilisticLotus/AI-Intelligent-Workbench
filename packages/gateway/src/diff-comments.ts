@@ -413,7 +413,7 @@ export class DiffComments {
 }
 
 /** 聚合全局「待你决定」项：审批优先，其次待制作人拍板的讨论室请示（不暴露任何本机路径或密钥）。 */
-export async function buildAttentionSummary(s: Services) {
+export function collectAttention(s: Services) {
   const approvals = s.db.all<AttentionItem>(`
     SELECT 'approval:' || a.id AS id, 'approval' AS kind, a.task_id AS taskId,
       COALESCE(room.task_id, rr.room_id) AS roomId, a.id AS approvalId,
@@ -452,11 +452,16 @@ export async function buildAttentionSummary(s: Services) {
     JOIN tasks t ON t.id=a.task_id JOIN tasks root ON root.id=r.room_id
     WHERE r.open=1 AND r.stopping=0 AND q.state='pending' ORDER BY q.created_at,q.rowid`);
   const items = [...approvals, ...automationApprovals, ...questions,...teamQuestions];
+  return {items,approvalCount:approvals.length+automationApprovals.length,questionCount:questions.length+teamQuestions.length};
+}
+
+export async function buildAttentionSummary(s: Services) {
+  const {items,approvalCount,questionCount}=collectAttention(s);
   const redact = await redactorFor(s.secrets, items.map(i => [i.roleName, i.taskTitle, i.summary].join('\n')).join('\n'));
   const clean = (text: string) => hidePaths(redact.text(text));
   return AttentionSummary.parse({
     items: items.map(i => ({ ...i, roleName: i.roleName && clean(i.roleName), taskTitle: clean(i.taskTitle),
       summary: clean(i.summary.replace(/^岗位需要制作人决定：/, '')).slice(0, 200) })),
-    approvalCount: approvals.length + automationApprovals.length, questionCount: questions.length+teamQuestions.length,
+    approvalCount, questionCount,
   });
 }

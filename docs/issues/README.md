@@ -271,3 +271,9 @@
 | [ISSUE-0263](ISSUE-0263-room-blocked-task-status.md) | 等待选版的 QA 在任务列表显示失败 | fixed | 独立复审 | 2026-12-07 | 2026-12-07 |
 | [ISSUE-0264](ISSUE-0264-home-brief-navigation.md) | 首页自动进入最近任务导致跳过简报 | fixed | 浏览器验收 | 2026-12-08 | 2026-12-08 |
 | [ISSUE-0265](ISSUE-0265-agent-queue-test-precondition.md) | 换账号回归可能先等到副本队列 | fixed | 离线门禁 | 2026-12-08 | 2026-12-08 |
+| [ISSUE-0266](ISSUE-0266-webhook-authenticated-window.md) | 验签失败占用钩子次数，重启清空限流窗口 | fixed | 2.8c 独立复审 | 2026-12-08 | 2026-12-08 |
+| [ISSUE-0267](ISSUE-0267-webhook-replay-budget-redaction.md) | 旧回执与越限拒收依赖无关凭据解密 | fixed | 2.8c 独立复审 | 2026-12-08 | 2026-12-08 |
+| [ISSUE-0268](ISSUE-0268-webhook-display-id.md) | 投递历史可能把凭据作为外部 ID 显示 | fixed | 2.8c 独立复审 | 2026-12-08 | 2026-12-08 |
+| [ISSUE-0269](ISSUE-0269-webhook-late-build-progress.md) | 乱序构建进度覆盖终态 | fixed | 2.8c 独立复审 | 2026-12-08 | 2026-12-08 |
+| [ISSUE-0270](ISSUE-0270-brief-version-read.md) | 过期的阅读请求被报告为成功 | fixed | 2.8c 独立复审 | 2026-12-08 | 2026-12-08 |
+| [ISSUE-0271](ISSUE-0271-brief-project-name.md) | 已打开的设备无法识别另一设备新增的项目 | fixed | 2.8c 独立复审 | 2026-12-08 | 2026-12-08 |

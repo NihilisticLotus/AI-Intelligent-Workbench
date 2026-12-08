@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { API_BASE, BriefRead, HookEnabled, HookRevision, WebhookInput } from '@aic/protocol';
 import { isLoopback } from '../auth';
-import { awayBrief } from '../away-brief';
+import { awayBrief, markBriefRead } from '../away-brief';
 import type { Services } from '../services';
 import { Errors } from '../util';
 import { hookBodyLimit } from '../webhooks';
@@ -73,10 +73,7 @@ export function webhookRoutes(s:Services) {
   r.post('/brief/read',async c=>{
     const {key,version}=await readBody(c,BriefRead);
     const device=c.get('device').id;
-    const brief=await awayBrief(s,device);
-    const entry=brief.find(e=>e.key===key && e.version===version);
-    if(entry) s.db.run('INSERT OR IGNORE INTO brief_reads(device_id,project_id,item_key,version) SELECT ?,id,?,? FROM projects WHERE id=?',device,key,version,entry.projectId);
-    return c.json({ok:true});
+    return c.json({ok:true,marked:markBriefRead(s,device,key,version)});
   });
   return r;
 }

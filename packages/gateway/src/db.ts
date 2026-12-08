@@ -1,5 +1,6 @@
 // 数据库薄封装：只依赖 node:sqlite（Node 内置，无需编译原生模块）。
 // 以后如需换成 better-sqlite3，只改这个文件。
+import { deliveryKey, deliveryLabel } from './webhook-identifiers';
 import { memoryIndexCounts, memoryIndexSql, memoryMigration, rebuildMemoryIndex } from './memory-schema';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
@@ -499,6 +500,12 @@ const MIGRATIONS: string[] = [
    CREATE TABLE brief_reads(device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, item_key TEXT NOT NULL, version TEXT NOT NULL,
      PRIMARY KEY(device_id,item_key,version)) WITHOUT ROWID;`,
+  // v41：钩子最近一分钟的已认证请求在重启后继续计数；投递 ID 单独保存展示值。
+  `CREATE TABLE webhook_requests(hook_id TEXT NOT NULL REFERENCES webhooks(id) ON DELETE CASCADE, at INTEGER NOT NULL);
+   CREATE INDEX webhook_request_window ON webhook_requests(hook_id,at);
+   ALTER TABLE webhook_deliveries ADD COLUMN display_id TEXT NOT NULL DEFAULT '';
+   ALTER TABLE webhook_deliveries ADD COLUMN is_terminal INTEGER NOT NULL DEFAULT 0;
+   UPDATE webhook_deliveries SET is_terminal=1 WHERE result IN ('构建成功','构建失败','已取消');`,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;
@@ -598,6 +605,17 @@ function migrate(db: Db) {
   for (let v = cur; v < MIGRATIONS.length; v++) {
     db.tx(() => {
       db.exec(MIGRATIONS[v]!);
+      if (v + 1 === 41) {
+        // 分页迁移旧回执；带冒号的内部摘要与任何合法外部 ID 都不冲突。
+        let cursor=0;
+        for (;;) {
+          const rows=db.all<{position:number;externalId:string}>('SELECT rowid AS position,delivery_id AS externalId FROM webhook_deliveries WHERE rowid>? ORDER BY rowid LIMIT 256',cursor);
+          if (!rows.length) break;
+          for (const row of rows) db.run('UPDATE webhook_deliveries SET delivery_id=?,display_id=? WHERE rowid=?',
+            deliveryKey(row.externalId),deliveryLabel(db,row.externalId),row.position);
+          cursor=rows[rows.length-1]!.position;
+        }
+      }
       db.exec(`PRAGMA user_version = ${v + 1}`);
     });
   }

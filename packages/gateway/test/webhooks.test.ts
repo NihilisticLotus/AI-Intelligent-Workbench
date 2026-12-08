@@ -1,5 +1,7 @@
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { createHmac } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import { restoreV40 } from './fixtures/schema-v31';
 import { request } from 'node:http';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -38,6 +40,8 @@ it('钩子只接受本机进程，独立凭据与设备权限隔离，签名覆�
   expect((await t.api('PUT','/access/lan',{token,body:LAN_SELECTION})).status).toBe(200);
   expect((await t.api('POST',url,{token:secret,body,loopback:LAN_ALIAS})).status).toBe(403);
   expect((await t.api('POST','/webhooks/'+hook.id+'/simulate',{token,loopback:LAN_ALIAS})).status).toBe(403);
+  const other=await s.webhooks.create({projectId:hook.projectId,roleId:null,name:'其他钩子',mergeBuilds:false});
+  expect((await t.api('POST',url,{token:other.secret,body})).status).toBe(401);
   const sign=createHmac('sha256',secret).update(JSON.stringify(body)).digest('hex');
   const signed=await t.api('POST',url,{body,headers:{'x-hub-signature-256':'sha256='+sign}});
   expect(signed.status).toBe(200);
@@ -60,12 +64,17 @@ it('并发重投只生成一个回执，额度变化后先查原回执，越限�
   expect(task.status).toBe(201);
   s.db.run('INSERT INTO turn_usage(task_id,message_id,usage_json,at) VALUES(?,?,?,?)',task.json.id,'usage',JSON.stringify({source:'agent',inputTokens:10,outputTokens:0,thoughtTokens:null,cacheReadTokens:null,cacheWriteTokens:null,totalTokens:10}),Date.now());
   const global=s.monitor.upsertRule({scope:'global',agent:null,period:'daily',enabled:true,enforcement:'block_unattended',maxTokens:1,maxCostMicros:null,currency:'USD'});
+  const redaction=vi.spyOn(s.secrets,'forRedaction').mockRejectedValue(new Error('测试设备暂时无法读取其他凭据'));
   const retry=await post(body), blocked=await post({...body,deliveryId:'ci2'});
   expect(retry.status).toBe(200);expect(retry.json).toEqual(results[0]!.json);
   expect(blocked.status).toBe(429);expect(blocked.json.status).toBe('budget_blocked');
   expect((await post({...body,deliveryId:'ci2'})).json).toEqual(blocked.json);
   expect(s.webhooks.history(hook.id,null,null).items).toHaveLength(2);
+  expect((await post({...body,status:'failed'})).status).toBe(409);
+  expect(redaction).not.toHaveBeenCalled();
+  redaction.mockRestore();
   s.monitor.deleteRule(global.rule.id);
+  expect((await post({...body,deliveryId:'ci2'})).json).toEqual(blocked.json);
   const rule=s.monitor.upsertRule({scope:'agent',agent:'fake',period:'daily',enabled:true,enforcement:'block_unattended',maxTokens:1,maxCostMicros:null,currency:'USD'});
   expect(rule.blockingUnattended).toBe(true);
   expect((await post({...body,deliveryId:'role-cap'})).status).toBe(429);
@@ -82,7 +91,10 @@ it('定长和分块包体都限 64 KB，频率上限同样约束重投',async()=
     });req.on('error',reject);req.write(Buffer.alloc(65536));req.end('x');
   });
   expect(chunked).toBe(413);
+  const bad='sha256='+'0'.repeat(64);
+  expect((await post({deliveryId:'r'},{'x-hub-signature-256':bad})).status).toBe(401);
   for(let i=0;i<30;i++) expect((await post({deliveryId:'r'})).status).toBe(200);
+  expect((await post({deliveryId:'r'},{'x-hub-signature-256':bad})).status).toBe(401);
   expect((await post({deliveryId:'r'})).status).toBe(429);
 });
 
@@ -118,13 +130,72 @@ it('同项目和钩子内按窗口合并并可回溯，已读按设备和摘要�
   expect((await brief(token)).find(e=>e.key===first.key)?.read).toBe(true);
   expect((await brief(await t.pair('第二设备'))).find(e=>e.key===first.key)?.read).toBe(false);
   await post({...body,deliveryId:'final',status:'success'});
+  await post({...body,deliveryId:'delayed',status:'queued'});
+  const stale=await t.api('POST','/brief/read',{token,body:{key:first.key,version:first.version}});
+  expect(stale.json).toEqual({ok:true,marked:false});
   const items=await brief(token);
   expect(items).toHaveLength(2);
-  expect(items.find(e=>e.key===first.key)).toMatchObject({count:2,summary:'构建成功',read:false});
-  expect(s.webhooks.history(hook.id,original.id,null).items.map(r=>r.deliveryId)).toEqual(['final','initial']);
+  expect(items.find(e=>e.key===first.key)).toMatchObject({count:3,summary:'构建成功',read:false});
+  expect(s.webhooks.history(hook.id,original.id,null).items.map(r=>r.deliveryId)).toEqual(['delayed','final','initial']);
+  expect(items.find(e=>e.projectId===other.id)).toMatchObject({projectName:'另一个项目',count:1,summary:'构建中'});
+  expect(s.webhooks.history(second.hook.id,original.id,null).items).toEqual([]);
+  await post({...body,deliveryId:'corrected',status:'failed'});
+  expect((await brief(token)).find(e=>e.key===first.key)?.summary).toBe('构建失败');
   s.db.run('UPDATE webhook_deliveries SET at=at-300001 WHERE id=?',original.id);
   await post({...body,deliveryId:'later'});
   expect(await brief(token)).toHaveLength(3);
+});
+
+it('等待正文脱敏期间轮换密钥，旧请求不能创建回执',async()=>{
+  const {s,hook,post}=await setup();
+  let resume!: (keys:string[])=>void;
+  const material=new Promise<string[]>(resolve=>{resume=resolve;});
+  const redact=vi.spyOn(s.secrets,'forRedaction').mockReturnValueOnce(material);
+  const pending=post({deliveryId:'rotating'});
+  try {
+    await vi.waitFor(()=>expect(redact).toHaveBeenCalledOnce());
+    await s.webhooks.rotate(hook.id,hook.revision);
+  } finally {resume([]);redact.mockRestore();}
+  expect((await pending).status).toBe(401);
+  expect(s.webhooks.history(hook.id,null,null).items).toEqual([]);
+});
+
+it('投递 ID 误填已保存的凭据时仅向原投递方回显，轮换后配对端的历史仍打码',async()=>{
+  const {s,t,hook,secret,url,token}=await setup();
+  const opt={token:secret,body:'构建资料',headers:{'x-delivery-id':secret,'content-type':'text/plain'}};
+  const sent=await t.api('POST',url,opt);
+  expect(sent.status).toBe(200);
+  expect(sent.json.deliveryId).toBe(secret);
+  const rotated=await s.webhooks.rotate(hook.id,hook.revision);
+  expect((await t.api('POST',url,{...opt,token:rotated.secret})).json).toEqual(sent.json);
+  const history=await t.api('GET','/webhooks/'+hook.id+'/deliveries',{token});
+  expect(history.json.items[0]).toMatchObject({deliveryId:sent.json.id,displayId:'***'});
+  expect(JSON.stringify(s.db.all('SELECT * FROM webhook_deliveries'))).not.toContain(secret);
+});
+
+it('v40 已读、终态和原回执经迁移仍可核对',async()=>{
+  const root=mkdtempSync(path.join(tmpdir(),'aic-webhook-v40-')),data=path.join(root,'data'),dir=path.join(root,'project');
+  const secretStore=new MemorySecretStore();mkdirSync(dir);
+  let t:TestGw|undefined;
+  try {
+    t=await startLanGateway({secretStore},data);
+    const token=await t.pair(),s=t.gw.services,project=s.projects.create({name:'旧版构建',path:dir});
+    const {hook,secret}=await s.webhooks.create({projectId:project.id,name:'历史钩子',roleId:null,mergeBuilds:true});
+    const url='/hooks/'+hook.id,body={deliveryId:'v40',buildKey:'job',status:'success'};
+    const first=await t.api('POST',url,{token:secret,body});
+    const key='delivery:'+first.json.id;
+    expect((await t.api('POST','/brief/read',{token,body:{key,version:first.json.id}})).json.marked).toBe(true);
+    await t.stop();t=undefined;
+    const old=new DatabaseSync(path.join(data,'data.db'));
+    try {old.exec(restoreV40);old.prepare('UPDATE webhook_deliveries SET delivery_id=? WHERE id=?').run(body.deliveryId,first.json.id);} finally {old.close();}
+    t=await startLanGateway({secretStore},data);
+    expect((await t.api('POST',url,{token:secret,body})).json).toEqual(first.json);
+    expect((await t.api('GET','/brief',{token})).json[0]).toMatchObject({key,count:1,read:true,summary:'构建成功'});
+    await t.api('POST',url,{token:secret,body:{...body,deliveryId:'later',status:'running'}});
+    expect((await t.api('GET','/brief',{token})).json[0]).toMatchObject({key,count:2,read:false,summary:'构建成功'});
+    expect(t.gw.services.db.all('PRAGMA foreign_key_check')).toEqual([]);
+    expect(t.gw.services.db.get('PRAGMA integrity_check')).toEqual({integrity_check:'ok'});
+  } finally {await t?.stop();rmSync(root,{recursive:true,force:true});}
 });
 
 it('定时和文件动作共用原规则的运行历史，预览不进入简报',async()=>{
@@ -160,10 +231,14 @@ it('重新打开旧数据库后投递仍返回同一回执，同项目移除须�
     const url='/hooks/'+hook.id,opt={token:secret,body:{deliveryId:'ci1'}};
     const first=await t.api('POST',url,opt);expect(first.status).toBe(200);
     expect(()=>s.projects.delete(p.id,snapshot.revision)).toThrow('重新预览');
+    for(let i=0;i<28;i++) expect((await t.api('POST',url,opt)).json).toEqual(first.json);
     await t.stop();t=undefined;
     t=await startLanGateway({secretStore:store},data);
     expect((await t.api('POST',url,opt)).json).toEqual(first.json);
+    expect((await t.api('POST',url,opt)).status).toBe(429);
     const reopened=t.gw.services;
+    reopened.db.run('UPDATE webhook_requests SET at=at-60000 WHERE hook_id=?',hook.id);
+    expect((await t.api('POST',url,opt)).json).toEqual(first.json);
     expect(reopened.projects.removalPreview(p.id)).toMatchObject({hookCount:1,deliveryCount:1});
     reopened.projects.delete(p.id,reopened.projects.removalPreview(p.id).revision);
     expect((await t.api('POST',url,opt)).status).toBe(404);

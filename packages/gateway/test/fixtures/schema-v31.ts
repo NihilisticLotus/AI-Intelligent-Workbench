@@ -1,5 +1,6 @@
 /** 逐层还原旧库，保留旧任务、委派与自动化账本。 */
-export const restoreV39 = 'DROP TRIGGER webhook_role_retired; DROP TABLE brief_reads; DROP TABLE webhook_deliveries; DROP TABLE webhooks; PRAGMA user_version=39;';
+export const restoreV40 = 'DROP TABLE webhook_requests; ALTER TABLE webhook_deliveries DROP COLUMN display_id; ALTER TABLE webhook_deliveries DROP COLUMN is_terminal; PRAGMA user_version=40;';
+export const restoreV39 = restoreV40 + 'DROP TRIGGER webhook_role_retired; DROP TABLE brief_reads; DROP TABLE webhook_deliveries; DROP TABLE webhooks; PRAGMA user_version=39;';
 export const restoreV38 = restoreV39 + 'DROP TABLE room_inputs; DROP TABLE room_jobs; PRAGMA user_version=38;';
 export const restoreV37 = restoreV38 + `DROP TABLE room_progress; DROP TABLE room_work_receipts; DROP TABLE room_questions;
   DROP TABLE room_attempts; DROP TABLE team_rounds; DROP INDEX team_request; ALTER TABLE task_links DROP COLUMN request_key; PRAGMA user_version=37;`;

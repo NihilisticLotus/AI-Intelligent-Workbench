@@ -15,15 +15,16 @@ export const DeliveryReceipt = z.object({
   id, deliveryId: id, hookId: id, at: z.number(), status: z.enum(['accepted','budget_blocked']),
 });
 export type DeliveryReceipt = z.infer<typeof DeliveryReceipt>;
-export const DeliveryRecord = DeliveryReceipt.extend({ result: z.string(), groupId: id, reference: z.string() });
+export const DeliveryRecord = DeliveryReceipt.extend({ displayId: z.string().optional(), result: z.string(), groupId: id, reference: z.string() });
 export const BriefTarget = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('attention'), item: AttentionItem }),
   z.object({ kind: z.literal('run'), projectId: id, ruleId: id, runId: id }),
   z.object({ kind: z.literal('delivery'), projectId: id, hookId: id, groupId: id }),
 ]);
 export const BriefItem = z.object({
-  key: z.string(), version: z.string(), projectId: id, title: z.string(), summary: z.string(),
+  key: z.string(), version: z.string(), projectId: id, projectName: z.string().optional(), title: z.string(), summary: z.string(),
   at: z.number(), count: z.number(), pending: z.boolean(), read: z.boolean(), target: BriefTarget,
 });
 export type BriefItem = z.infer<typeof BriefItem>;
 export const BriefRead = z.object({ key: z.string().min(1).max(180), version: z.string().min(1).max(180) }).strict();
+export const BriefReadResult = z.object({ok:z.literal(true),marked:z.boolean().optional()});

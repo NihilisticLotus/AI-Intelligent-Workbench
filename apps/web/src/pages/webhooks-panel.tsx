@@ -83,7 +83,7 @@ function DeliveryHistory({hook,group,clear,version}:{hook:Webhook;group:string|n
     {history.error&&<p role="alert">{history.error} <button onClick={history.reload}>重试</button></p>}
     {history.state?.items.length===0&&<p>暂无投递记录。</p>}
     <ol className="au-runs">{history.state?.items.map(d=><li key={d.id}><strong>{d.result}</strong> · {dateLabel(d.at)}
-      <p>投递 ID　{d.deliveryId}</p><p>回执　{d.id}</p>
+      <p>投递 ID　{d.displayId??d.deliveryId}</p><p>回执　{d.id}</p>
       {d.reference&&<details><summary>查看只读参考资料</summary><pre>{d.reference}</pre></details>}</li>)}</ol>
     <div className="au-buttons">{pages.length>0&&<button className="btn sm" onClick={()=>setPages(p=>p.slice(0,-1))}>上一页</button>}
       {history.state?.nextCursor&&<button className="btn sm" onClick={()=>setPages(p=>[...p,history.state!.nextCursor!])}>下一页</button>}</div>

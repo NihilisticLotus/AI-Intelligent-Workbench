@@ -1,13 +1,13 @@
 import type { AttentionItem, BriefItem } from '@aic/protocol';
-import { buildAttentionSummary } from './diff-comments';
+import { collectAttention } from './diff-comments';
 import { hidePaths, redactorFor } from './long-memory';
 import type { Services } from './services';
 
 type Entry = Omit<BriefItem,'read'>;
 
 /** 决定状态来自原账本，阅读标记只属于请求的设备。 */
-export async function awayBrief(s:Services,device:string):Promise<BriefItem[]> {
-  const attention=await buildAttentionSummary(s);
+function briefEntries(s:Services) {
+  const attention=collectAttention(s);
   const entries=new Map<string,Entry>();
   const add=(entry:Entry)=>{if(!entries.has(entry.key)) entries.set(entry.key,entry);};
   for(const item of attention.items) {
@@ -41,14 +41,36 @@ export async function awayBrief(s:Services,device:string):Promise<BriefItem[]> {
   for(const r of runs) add({key:'automation:'+r.id,version:r.status,projectId:r.projectId,title:r.title,summary:r.summary,
     at:r.at,count:1,pending:r.status==='pending',target:{kind:'run',projectId:r.projectId,ruleId:r.ruleId,runId:r.id}});
   const groups=s.db.all<{groupId:string;latest:string;count:number;at:number;title:string;projectId:string;hookId:string;summary:string}>(`
-    WITH batches AS (SELECT group_id,COUNT(*) AS n,MAX(rowid) AS latest FROM webhook_deliveries GROUP BY group_id ORDER BY latest DESC LIMIT 100)
-    SELECT d.group_id AS groupId,d.id AS latest,b.n AS count,d.at,w.name AS title,w.project_id AS projectId,w.id AS hookId,d.result AS summary
-    FROM batches b JOIN webhook_deliveries d ON d.rowid=b.latest JOIN webhooks w ON w.id=d.hook_id`);
+    WITH batches AS (SELECT group_id,COUNT(*) AS n,MAX(rowid) AS latest,MAX(rowid) FILTER (WHERE is_terminal=1) AS terminal
+      FROM webhook_deliveries GROUP BY group_id ORDER BY latest DESC LIMIT 100)
+    SELECT d.group_id AS groupId,d.id AS latest,b.n AS count,d.at,w.name AS title,w.project_id AS projectId,w.id AS hookId,outcome.result AS summary
+    FROM batches b JOIN webhook_deliveries d ON d.rowid=b.latest JOIN webhooks w ON w.id=d.hook_id
+    JOIN webhook_deliveries outcome ON outcome.rowid=COALESCE(b.terminal,b.latest)`);
   for(const g of groups) add({key:'delivery:'+g.groupId,version:g.latest,projectId:g.projectId,title:g.title,summary:g.summary,at:g.at,
     count:g.count,pending:false,target:{kind:'delivery',projectId:g.projectId,hookId:g.hookId,groupId:g.groupId}});
-  const read=new Set(s.db.all<{item_key:string;version:string}>('SELECT item_key,version FROM brief_reads WHERE device_id=?',device).map(r=>r.item_key+'|'+r.version));
-  const redact=await redactorFor(s.secrets,[...entries.values()].map(e=>e.title+'\n'+e.summary).join('\n'));
+  return entries;
+}
+
+export function markBriefRead(s:Services,device:string,key:string,version:string) {
+  const entry=briefEntries(s).get(key);
+  if(entry?.version!==version) return false;
+  s.db.run('INSERT OR IGNORE INTO brief_reads(device_id,project_id,item_key,version) VALUES(?,?,?,?)',device,entry.projectId,key,version);
+  return true;
+}
+
+export async function awayBrief(s:Services,device:string):Promise<BriefItem[]> {
+  const projects=new Map(s.db.all<{id:string;name:string}>('SELECT id,name FROM projects').map(p=>[p.id,p.name]));
+  const entries=[...briefEntries(s).values()].map(e=>({...e,projectName:projects.get(e.projectId)??'项目'}));
+  const versions=JSON.stringify(entries.map(e=>[e.key,e.version]));
+  const read=new Set(s.db.all<{item_key:string}>(`SELECT r.item_key FROM json_each(?) i JOIN brief_reads r
+    ON r.device_id=? AND r.item_key=i.value->>0 AND r.version=i.value->>1`,versions,device).map(r=>r.item_key));
+  const redact=await redactorFor(s.secrets,entries.map(e=>[e.projectName,e.title,e.summary,e.target.kind==='attention' && e.target.item.roleName].join('\n')).join('\n'));
   const clean=(text:string)=>hidePaths(redact.text(text)).slice(0,240);
-  return [...entries.values()].sort((a,b)=>Number(b.pending)-Number(a.pending)||b.at-a.at||a.key.localeCompare(b.key))
-    .map(e=>({...e,title:clean(e.title),summary:clean(e.summary),read:read.has(e.key+'|'+e.version)}));
+  return entries.sort((a,b)=>Number(b.pending)-Number(a.pending)||b.at-a.at||a.key.localeCompare(b.key)).map(e=>{
+    const item=e.target.kind==='attention'?e.target.item:null;
+    const summary=clean(e.summary.replace(/^岗位需要制作人决定：/,''));
+    const target=item?{kind:'attention' as const,item:{...item,taskTitle:clean(item.taskTitle),
+      summary:clean(item.summary.replace(/^岗位需要制作人决定：/,'')).slice(0,200),roleName:item.roleName && clean(item.roleName)}}:e.target;
+    return {...e,projectName:clean(e.projectName),title:clean(e.title),summary,target,read:read.has(e.key)};
+  });
 }

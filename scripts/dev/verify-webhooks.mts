@@ -78,16 +78,39 @@ try {
   assert.equal((await post(body('stage1','running'),secret)).status,200);
   const accepted=await (await post(body('stage2','success'),secret)).json();
   assert.deepEqual(await (await post(body('stage2','success'),secret)).json(),accepted);
-  const batch=row('2 笔投递');await pc.check(batch);await pc.click(within(batch,'标为已读'));
+  const previous=row('2 笔投递');await pc.check(previous);
+  // 保留浏览器已发出的旧版本阅读请求，服务器收到新进度后再放行真实 HTTP。
+  await pc.read(`window.fetch=((send)=>async (input,options)=>{
+    if(String(input).endsWith('/brief/read') && !window.readDelayed) {
+      window.readDelayed=true;
+      await new Promise(resolve=>{window.releaseRead=resolve;});
+    }
+    return send(input,options);
+  })(window.fetch.bind(window));`);
+  await pc.click(within(previous,'标为已读'));await pc.check("typeof window.releaseRead==='function'");
+  assert.equal((await post(body('late-stage','queued'),secret)).status,200);
+  await pc.read('window.releaseRead()');await pc.visible('这条简报已有更新');
+  const otherDir=path.join(root,'other');mkdirSync(otherDir);
+  const newProject=await t.api('POST','/projects',{token,body:{name:'独立构建项目',path:otherDir}});
+  assert.equal(newProject.status,201);
+  const other=newProject.json;
+  const foreign=await s.webhooks.create({name:'另一台打包机',projectId:other.id,roleId:null,mergeBuilds:true});
+  assert.equal((await t.api('POST','/hooks/'+foreign.hook.id,{token:foreign.secret,body:JSON.parse(body('stage2','failed'))})).status,200);
+  const batch=row('3 笔投递');
+  await pc.check(batch+"?.innerText.includes('构建成功')");
+  await pc.check(row('另一台打包机')+"?.innerText.includes('独立构建项目') && "+row('另一台打包机')+"?.innerText.includes('构建失败') && "+row('另一台打包机')+"?.innerText.includes('1 笔投递')");
+  await pc.read("document.documentElement.dataset.theme='light'");
+  await pc.click(within(batch,'标为已读'));
   await pc.check(batch+"?.innerText.includes('本设备已读')");
   assert.equal((await t.api('PUT','/access/lan',{token,body:LAN_SELECTION})).status,200);
   const code=await t.api('POST','/pairing/local-code',{token});
   await phone.send('Page.navigate',{url:'http://'+LAN_ALIAS+':'+t.port});
   await phone.input('#lan-pair-code',code.json.code);await phone.press('配对');await pc.press('允许');await phone.check(phone.el('.app'));await home(phone);
+  await phone.read("document.documentElement.dataset.theme='dark'");
   await phone.check(batch+"?.innerText.includes('未读')");await phone.click(within(batch,'查看记录'));
   await phone.visible('stage1');await phone.visible('stage2');
   assert.equal(await phone.read('!!'+phone.button('重置密钥')),false);
-  assert.equal(await phone.read("document.querySelectorAll('.hook-panel .au-runs li').length"),2);
+  assert.equal(await phone.read("document.querySelectorAll('.hook-panel .au-runs li').length"),3);
   await home(phone);
   const begin=await t.api('POST','/tasks/'+room+'/room',{token,body:{mode:'lead',split:true,text:'核对夜间构建参数'}});
   assert.equal(begin.status,202,begin.text);
@@ -96,10 +119,12 @@ try {
   await phone.check(q+"?.innerText.includes('未读')");await phone.shot('phone-brief');
   assert(await phone.read('document.documentElement.scrollWidth<=innerWidth'));
   await phone.click(within(q,'前往处理'));await phone.input('form.room-question textarea','8 帧');
-  await phone.click(phone.el('form.room-question button'));await phone.visible('已答复 · 8 帧');
+  await phone.read(phone.el('form.room-question button')+'.focus()');
+  for(const type of ['rawKeyDown','keyUp']) await phone.send('Input.dispatchKeyEvent',{type,key:' ',code:'Space',windowsVirtualKeyCode:32});
+  await phone.visible('已答复 · 8 帧');
   const done=row('可查看原轮记录');await pc.check(done);await pc.check("!"+within(q,'前往处理'));
   await until(()=>s.db.get<{open:number}>('SELECT open FROM team_rounds WHERE room_id=?',room)?.open===0,'原轮岗位完成续办');
-  await pc.shot('desktop-brief');await pc.click(within(done,'查看记录'));await pc.visible('已答复 · 8 帧');
+  await pc.check(done+"?.innerText.includes('未读')");await pc.shot('desktop-brief');await pc.click(within(done,'查看记录'));await pc.visible('已答复 · 8 帧');
   assert.equal(await pc.read("document.querySelector('form.room-question textarea')"),null);
   await home(pc);assert.equal(await pc.read(pc.el('.away-brief input[type=checkbox]')+'.checked'),true);
   await pc.check("window.testNotices.filter(n=>n.tag.startsWith('delivery:')).length===0");
@@ -110,6 +135,10 @@ try {
   await pc.check("window.testNotices.some(n=>n.tag==="+JSON.stringify('delivery:'+notified.id)+")");
   await pc.read("window.testNotices.find(n=>n.tag==="+JSON.stringify('delivery:'+notified.id)+").onclick()");
   await pc.visible('构建失败');await pc.visible('查看全部投递');await pc.visible('notice');
+  await pc.send('Page.bringToFront');await pc.check('document.hasFocus()');
+  assert.equal((await post(JSON.stringify({deliveryId:'notice-confirmed',buildKey:'independent',status:'failed'}),secret)).status,200);
+  await pc.visible('notice-confirmed');
+  assert.equal(await pc.read("window.testNotices.filter(n=>n.tag==="+JSON.stringify('delivery:'+notified.id)+").length"),1);
   const rule=s.automations.create({projectId:project.id,name:'已归档的夜间巡检',action:{kind:'project_report'},
     trigger:{kind:'interval',minutes:30},triage:'always',keepAwake:false});
   s.automations.run(rule.id,{revision:rule.revision,requestId:'preview',mode:'preview'});
@@ -129,5 +158,5 @@ try {
   s.db.run('UPDATE automation_runs SET at=? WHERE id=?',Date.now()-121*60000,pending.id);
   await home(phone);await phone.press('刷新简报');await phone.click(within(row(digest.name),'查看记录'));
   await phone.visible('审批已达到 2 小时有效期');assert.equal(s.automations.findRun(digest.id,pending.id).status,'stale');
-  assert.deepEqual(errors,[]);console.log('WEBHOOK_BRIEF_OK',JSON.stringify({root,desktop:1440,phone:390,groupReceipts:2,answers:1}));
+  assert.deepEqual(errors,[]);console.log('WEBHOOK_BRIEF_OK',JSON.stringify({root,desktop:1440,phone:390,groupReceipts:3,projects:2,answers:1}));
 } finally {close();try {await closeTestBrowser(edge,profile);} finally {await t.stop();}}

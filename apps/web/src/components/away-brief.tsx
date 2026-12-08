@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { BriefItem, FeatureKey, OkResult } from '@aic/protocol';
+import { BriefItem, BriefReadResult, FeatureKey } from '@aic/protocol';
 import { api, attentionVersion, openAttentionItem, useApp } from '../state/app';
 import { openAutomationRun, openDelivery } from '../state/automation-navigation';
 import { isBriefQuiet, setBriefQuiet } from '../state/brief-notices';
@@ -20,8 +20,10 @@ function Brief({device}:{device:string}) {
   const [error,setError]=useState(''),[all,showAll]=useState(false);
   const entries=list.state??[];
   async function mark(item:BriefItem) {
-    await api.request('POST','/brief/read',{body:{key:item.key,version:item.version},parse:OkResult});
+    setError('');
+    const result=await api.request('POST','/brief/read',{body:{key:item.key,version:item.version},parse:BriefReadResult});
     list.reload();
+    if(result.marked===false) setError('这条简报已有更新，请查看最新记录。');
   }
   async function open(item:BriefItem) {
     setError('');
@@ -39,7 +41,7 @@ function Brief({device}:{device:string}) {
     {(error||list.error)&&<p role="alert">{error||list.error}</p>}
     {list.state && !entries.length && <p>尚无待办或后台运行结果。</p>}
     <ol className="au-runs">{(all?entries:entries.slice(0,8)).map(e=><li key={e.key} data-notice={e.key}>
-      <strong>{e.title}</strong> · {projects.find(p=>p.id===e.projectId)?.name??'项目'} · {dateLabel(e.at)}
+      <strong>{e.title}</strong> · {e.projectName??projects.find(p=>p.id===e.projectId)?.name??'项目'} · {dateLabel(e.at)}
       <p>{e.pending?'待决定':'运行记录'} · {e.summary}{e.target.kind==='delivery'?' · '+e.count+' 笔投递':''} · {e.read?'本设备已读':'未读'}</p>
       <div className="au-buttons"><button className="btn sm" onClick={()=>void open(e)}>{e.pending?'前往处理':'查看记录'}</button>
         {!e.read&&<button className="btn sm" onClick={()=>void mark(e).catch(err=>setError(toApiError(err).message))}>标为已读</button>}</div></li>)}</ol>
